@@ -50,7 +50,7 @@ class DeauthMonitor extends Module
 
     private function config()
     {
-        return $this->readJson('config.json', array('bssids' => array(), 'threshold' => 10));
+        return $this->readJson('config.json', array('mode' => 'scan', 'threshold' => 10));
     }
 
     private function getStatus()
@@ -89,20 +89,23 @@ class DeauthMonitor extends Module
 
     private function setConfig()
     {
-        $bssids = isset($this->request->bssids) ? $this->request->bssids : null;
-        $threshold = isset($this->request->threshold) ? (int) $this->request->threshold : 0;
-        if (!is_array($bssids) || count($bssids) > 20 || $threshold < 1 || $threshold > 1000) {
-            $this->error = 'The threshold must be 1 to 1000, with a maximum of 20 access points';
+        $threshold = isset($this->request->threshold) ? (int) $this->request->threshold : 10;
+        if ($threshold < 1 || $threshold > 1000) {
+            $this->error = 'The threshold must be 1 to 1000';
             return;
         }
-        foreach ($bssids as $bssid) {
-            if (!is_string($bssid) || !preg_match(self::MAC, $bssid)) {
-                $this->error = 'A BSSID is not valid';
+        $mode = (isset($this->request->mode) && $this->request->mode === 'watch') ? 'watch' : 'scan';
+        $nonce = isset($this->request->nonce) ? (int) $this->request->nonce : 0;
+        $config = array('mode' => $mode, 'threshold' => $threshold, 'nonce' => $nonce);
+        if ($mode === 'watch') {
+            $bssid = isset($this->request->bssid) ? strtolower((string) $this->request->bssid) : '';
+            if (!preg_match(self::MAC, $bssid)) {
+                $this->error = 'The BSSID is not valid';
                 return;
             }
+            $config['bssid'] = $bssid;
         }
         @mkdir(self::FOLDER, 0700);
-        $config = array('bssids' => array_values(array_unique($bssids)), 'threshold' => $threshold);
         file_put_contents(self::FOLDER . '/config.json', json_encode($config), LOCK_EX);
         $this->response = array('success' => true, 'config' => $config);
     }

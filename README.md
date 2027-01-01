@@ -18,7 +18,7 @@ The pictures show sample data.
 | **HTTP Traffic** | Shows the web requests of the clients, and marks the pages that a person probably opened. | In use on a NANO |
 | **Internet Uplink** | Connects the Pineapple to a Wi‑Fi network and shares the internet connection. | In use on a NANO |
 | **Deauth Monitor** (Mac program) | Logs deauthentication frames. It only receives. | Tested with recorded frames. Not tested with a real attack |
-| **Deauth Monitor** (module) | The same function in the dashboard. | Experimental. Not tested on a device |
+| **Deauth Monitor** (module) | A dashboard wizard: scan, choose a network, watch for deauth frames. | Runs on a NANO. Detection not proven with a real attack |
 
 ## Supported devices
 
@@ -144,6 +144,16 @@ python3 deauth_monitor.py replay capture.pcap --bssid aa:bb:cc:dd:ee:ff
 ```
 
 Read the [guide of the deauthentication monitor](docs/deauth-monitor.md) for the safe lab tests, the alerts, and the mitigations.
+
+### Deauth Monitor (module)
+
+A dashboard version with a setup wizard. Install it with `./install_module.sh DeauthMonitor`.
+
+1. Push **Scan**. The module lists the networks that it hears.
+2. Select one network in the list.
+3. Push **Start watching**. The module counts the frames and shows alerts.
+
+The Pineapple has one 2.4 GHz radio. The module listens on the channel of the Pineapple's own Wi‑Fi. To watch another channel, set the Pineapple's Wi‑Fi to that channel, then scan again. The module watches one network at a time. It only receives.
 
 ---
 

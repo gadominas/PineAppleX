@@ -53,6 +53,10 @@ Do not transmit forged deauthentication frames for these tests.
 
 802.11w does not prevent radio jamming.
 
+## Dashboard module
+
+A dashboard module does the same on the Pineapple, with a setup wizard. Push **Scan**, select a network, then push **Start watching**. The module has one 2.4 GHz radio, so it listens on the channel of the Pineapple's own Wi‑Fi. To watch another channel, set the Pineapple's Wi‑Fi to that channel. The module watches one network at a time.
+
 ## Limits
 
 - The radio receives only 2.4 GHz, on one channel at a time.

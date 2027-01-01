@@ -8,6 +8,7 @@ import codecs
 import errno
 import json
 import os
+import re
 import select
 import signal
 import struct
@@ -23,6 +24,7 @@ BROADCAST = "ff:ff:ff:ff:ff:ff"
 WINDOW, COOLDOWN = 10.0, 30.0
 LOG_LIMIT = 512 * 1024
 AP_LIMIT, AP_MAX_AGE = 200, 300
+CHANNEL_SOURCE = "wlan0"                 # the access point sets the one radio channel
 
 
 def mac(data):
@@ -130,6 +132,8 @@ class PcapReader(object):
 class Monitor(object):
     def __init__(self):
         self.bssids, self.threshold = set(), 10
+        self.mode, self.target = "scan", ""
+        self.signature, self.current_channel = None, None
         self.clear()
 
     def clear(self):
@@ -140,8 +144,20 @@ class Monitor(object):
         self.events, self.alerts = deque(maxlen=50), deque(maxlen=20)
 
     def configure(self, config):
-        self.bssids = set(b.lower() for b in config.get("bssids", []))
-        self.threshold = max(1, int(config.get("threshold", 10)))
+        """Read the config. Return True if the mode or the target changed."""
+        target = str(config.get("bssid", "")).lower()
+        signature = (config.get("mode"), target, config.get("nonce"))
+        changed = signature != self.signature
+        self.signature = signature
+        self.mode = "watch" if config.get("mode") == "watch" and target else "scan"
+        self.target = target if self.mode == "watch" else ""
+        self.bssids = set([self.target]) if self.target else set()
+        self.threshold = max(1, min(1000, int(config.get("threshold", 10))))
+        if changed and self.mode == "watch":                # a new target starts a clean count
+            self.events.clear()
+            self.alerts.clear()
+            self.counts = {"deauth": 0, "disassoc": 0, "alert": 0}
+        return changed
 
     def process(self, now, frame):
         """Return the new log records for this frame."""
@@ -194,6 +210,8 @@ class Monitor(object):
         if self.started is None:
             self.started = now
         return {"error": error, "seconds": int(now - self.started),
+                "mode": self.mode, "target": self.target, "channel": self.current_channel,
+                "scanning": self.mode == "scan",
                 "captured": self.captured, "received": self.received, "counts": self.counts,
                 "aps": [aged(ap) for ap in self.aps.values()],
                 "events": [aged(e) for e in self.events],
@@ -227,6 +245,18 @@ def run(command):
         return subprocess.call(command, stdout=null, stderr=null)
 
 
+def output(command):
+    with open(os.devnull, "w") as null:
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=null)
+        return codecs.utf_8_decode(process.communicate()[0], "replace", True)[0]
+
+
+def current_channel(interface):
+    """The channel of the radio, read from the access point interface."""
+    match = re.search(r"channel (\d+)", output(["iw", "dev", interface, "info"]))
+    return int(match.group(1)) if match else None
+
+
 def main():
     os.umask(0o077)
     if not os.path.isdir(FOLDER):
@@ -245,6 +275,7 @@ def main():
                 ["tcpdump", "-i", INTERFACE, "-s", "512", "-U", "-w", "-", FILTER],
                 stdout=subprocess.PIPE, stderr=null)
         reader, next_write = PcapReader(), 0
+        monitor.current_channel = current_channel(CHANNEL_SOURCE)
         while not flags["stop"]:
             try:
                 ready = select.select([capture.stdout], [], [], 0.5)[0]
@@ -266,6 +297,7 @@ def main():
                     write_log(records)
             if now >= next_write:
                 next_write = now + 1
+                monitor.current_channel = current_channel(CHANNEL_SOURCE)
                 if os.path.exists(CONFIG):
                     with open(CONFIG) as source:
                         text = source.read()
