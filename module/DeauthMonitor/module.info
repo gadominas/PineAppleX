@@ -1,0 +1,7 @@
+{
+    "title": "Deauth Monitor",
+    "author": "gadominas",
+    "version": "1.0",
+    "description": "Passive monitor for deauthentication and disassociation frames",
+    "category": "Audit"
+}

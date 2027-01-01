@@ -1,0 +1,86 @@
+<div ng-controller="DeauthMonitorController">
+    <div class="alert alert-danger" ng-show="error">{{ error }}</div>
+
+    <div class="panel panel-default">
+        <div class="panel-heading">
+            <h3 class="panel-title">Deauth Monitor
+                <span class="label" ng-class="running ? 'label-success' : 'label-default'">{{ running ? 'Running' : 'Stopped' }}</span>
+            </h3>
+        </div>
+        <div class="panel-body">
+            <div class="row text-center">
+                <div class="col-xs-6 col-md-3"><h2>{{ state.counts.alert || 0 }}</h2>ALERTS</div>
+                <div class="col-xs-6 col-md-3"><h2>{{ state.counts.deauth || 0 }}</h2>DEAUTH FRAMES</div>
+                <div class="col-xs-6 col-md-3"><h2>{{ state.counts.disassoc || 0 }}</h2>DISASSOC FRAMES</div>
+                <div class="col-xs-6 col-md-3"><h2>{{ channel || '-' }}</h2>CHANNEL (2.4 GHz)</div>
+            </div>
+            <hr>
+            <div class="form-inline">
+                <button class="btn btn-success" ng-hide="running" ng-disabled="working || !loaded" ng-click="start()">Start</button>
+                <button class="btn btn-danger" ng-show="running" ng-disabled="working" ng-click="stop()">Stop</button>
+                <button class="btn btn-default" ng-disabled="working" ng-click="clear()">Clear</button>
+                <button class="btn btn-default" ng-click="download()">Download Log</button>
+                <div class="input-group">
+                    <span class="input-group-addon">Alert after</span>
+                    <input type="number" min="1" max="1000" class="form-control" style="width: 90px" ng-model="form.threshold">
+                    <span class="input-group-addon">frames in 10 s</span>
+                    <span class="input-group-btn"><button class="btn btn-default" ng-disabled="working || !form.threshold" ng-click="saveThreshold()">Save</button></span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="alert alert-info" ng-show="loaded && !config.bssids.length">Start the monitor, then select your access point in the table. Only the access points that you select are monitored.</div>
+    <div class="alert alert-warning" ng-show="running && state.seconds > 20 && !state.received">No frames were received from the air. The channel is quiet, or the radio does not receive. Zero alerts is not proof that the network is safe.</div>
+    <div class="alert alert-warning" ng-repeat="bssid in config.bssids" ng-show="running && state.seconds > 20 && !isHeard(bssid)">
+        <strong>{{ bssid }}</strong> was not heard in the last 30 seconds. Make sure that it uses channel {{ channel }} and that it is near.
+        <button class="btn btn-xs btn-default" ng-disabled="working" ng-click="toggle(bssid)">Remove</button>
+    </div>
+
+    <div class="alert alert-danger" ng-repeat="alert in state.alerts">
+        <strong>{{ time(alert) }} &mdash; {{ alert.ssid || 'Hidden network' }} ({{ alert.bssid }})</strong><br>
+        {{ alert.frames }} frames in 10 s. Affected: {{ targets(alert) }}.
+        Signal: {{ alert.signal_min }} to {{ alert.signal_max }} dBm (beacon: {{ alert.beacon_signal }} dBm).<br>
+        {{ mitigation(alert) }}
+    </div>
+
+    <div class="panel panel-default">
+        <div class="panel-heading"><h3 class="panel-title">Access Points</h3></div>
+        <div class="table-responsive">
+            <table class="table table-hover">
+                <thead><tr><th>SSID</th><th>BSSID</th><th>Channel</th><th>Signal</th><th>802.11w</th><th>Last Seen</th><th></th></tr></thead>
+                <tbody>
+                    <tr ng-repeat="ap in state.aps | orderBy:['signal === null', '-signal', 'bssid'] track by ap.bssid" ng-class="{success: isWatched(ap.bssid)}">
+                        <td>{{ ap.ssid || '(hidden)' }} <span class="label label-default" ng-show="isOwn(ap)">this Pineapple</span></td>
+                        <td>{{ ap.bssid }}</td>
+                        <td>{{ ap.channel }}</td>
+                        <td>{{ isOwn(ap) ? '-' : ap.signal + ' dBm' }}</td>
+                        <td>{{ ap.pmf }}</td>
+                        <td>{{ ap.age }} s ago</td>
+                        <td><button class="btn btn-xs" ng-class="isWatched(ap.bssid) ? 'btn-danger' : 'btn-default'" ng-disabled="working" ng-click="toggle(ap.bssid)">{{ isWatched(ap.bssid) ? 'Remove' : 'Monitor' }}</button></td>
+                    </tr>
+                    <tr ng-hide="state.aps.length"><td colspan="7" class="text-center"><em>No Access Points</em></td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="panel panel-default">
+        <div class="panel-heading"><h3 class="panel-title">Latest Frames</h3></div>
+        <div class="table-responsive">
+            <table class="table">
+                <thead><tr><th>Time</th><th>Type</th><th>Access Point</th><th>Client</th><th>Claimed Source</th><th>Reason</th><th>Signal</th></tr></thead>
+                <tbody>
+                    <tr ng-repeat="event in state.events">
+                        <td>{{ time(event) }}</td><td>{{ event.kind }}</td>
+                        <td>{{ event.ssid || event.bssid }}</td><td>{{ client(event.client) }}</td>
+                        <td>{{ event.src }}</td><td>{{ reason(event) }}</td>
+                        <td>{{ event.signal === null ? '-' : event.signal + ' dBm' }}</td>
+                    </tr>
+                    <tr ng-hide="state.events.length"><td colspan="7" class="text-center"><em>No Frames</em></td></tr>
+                </tbody>
+            </table>
+        </div>
+        <div class="panel-footer"><small>This module only receives. The source address can be forged, so it does not identify the attacker.</small></div>
+    </div>
+</div>

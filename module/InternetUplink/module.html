@@ -1,0 +1,82 @@
+<style>
+    .signal-bars { display: inline-block; white-space: nowrap; margin-right: 6px; }
+    .signal-bars i { display: inline-block; width: 5px; margin-right: 2px; border-radius: 1px; background: #ddd; vertical-align: baseline; }
+    .signal-bars i:nth-child(1) { height: 5px; }
+    .signal-bars i:nth-child(2) { height: 9px; }
+    .signal-bars i:nth-child(3) { height: 13px; }
+    .signal-bars i:nth-child(4) { height: 17px; }
+    .signal-4 i, .signal-3 i:nth-child(-n+3) { background: #5cb85c; }
+    .signal-2 i:nth-child(-n+2) { background: #f0ad4e; }
+    .signal-1 i:nth-child(1), .signal-0 i:nth-child(1) { background: #d9534f; }
+</style>
+<div ng-controller="InternetUplinkController">
+    <div class="alert alert-danger" ng-show="error">{{ error }}</div>
+    <div class="alert alert-danger" ng-show="status && !status.busy && phase() === 'failed'">
+        <strong>The connection to {{ status.state.ssid }} failed.</strong> {{ status.state.message }}. The Pineapple uses its earlier Wi-Fi configuration.
+    </div>
+    <div class="alert alert-info" ng-show="status.busy">Please wait. This can take one minute. The Wi-Fi of the Pineapple restarts, so its clients disconnect for a short time.</div>
+
+    <div class="panel panel-default">
+        <div class="panel-heading">
+            <h3 class="panel-title">Internet Uplink
+                <span class="label" ng-class="{'label-success': label() === 'Connected', 'label-warning': status.busy || label() === 'Connection lost' || label() === 'Paused', 'label-default': label() === 'Not connected' || label() === 'Loading'}">{{ label() }}</span>
+            </h3>
+        </div>
+        <div class="panel-body">
+            <div ng-show="status.configured && !status.busy">
+                <div class="row text-center">
+                    <div class="col-xs-6 col-md-3"><h3>{{ status.configured }}</h3>NETWORK</div>
+                    <div class="col-xs-6 col-md-3"><h3>{{ status.connected ? internet() : '-' }}</h3>INTERNET</div>
+                    <div class="col-xs-6 col-md-3"><h3><span ng-if="status.signal !== null" title="{{ status.signal }} dBm"><span class="signal-bars signal-{{ quality(status.signal).bars }}" aria-hidden="true"><i></i><i></i><i></i><i></i></span>{{ quality(status.signal).label }}</span><span ng-if="status.signal === null">-</span></h3>SIGNAL {{ status.signal === null ? '' : status.signal + ' dBm' }}, CHANNEL {{ status.channel || '-' }}</div>
+                    <div class="col-xs-6 col-md-3"><h3>{{ status.address || '-' }}</h3>{{ status.connected ? 'CONNECTED FOR ' + duration(status.seconds) : 'NO IP ADDRESS' }}</div>
+                </div>
+                <hr>
+                <button class="btn btn-success" ng-show="status.paused" ng-disabled="working()" ng-click="reconnect()">Reconnect</button>
+                <button class="btn btn-danger" ng-disabled="working()" ng-click="disconnect()">{{ status.paused ? 'Forget' : 'Disconnect' }}</button>
+                <button class="btn btn-default" ng-hide="status.paused" ng-disabled="working() || !status.connected" ng-click="check()">Test Internet</button>
+            </div>
+            <p ng-show="status && !status.configured && !status.busy">Scan for networks, and then select the one that gives internet access.</p>
+            <p ng-show="status.connected && !status.busy && status.state.internet === 'portal'" class="text-warning"><br>This network has a login page. Connect a device to the Pineapple, and open any web page to log in.</p>
+        </div>
+    </div>
+
+    <div class="panel panel-default">
+        <div class="panel-heading">
+            <h3 class="panel-title">Available Networks
+                <button class="btn btn-xs btn-default" ng-disabled="working()" ng-click="scan()">{{ scanning ? 'Scanning...' : 'Scan' }}</button>
+            </h3>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-hover">
+                <thead><tr><th>Network</th><th>Signal</th><th>Channel</th><th>Security</th><th></th></tr></thead>
+                <tbody>
+                    <tr ng-repeat="network in networks" ng-class="{info: selected === network}">
+                        <td>{{ network.ssid }}</td>
+                        <td><span class="signal-bars signal-{{ quality(network.signal).bars }}" aria-hidden="true"><i></i><i></i><i></i><i></i></span>{{ quality(network.signal).label }} <small class="text-muted">{{ network.signal }} dBm</small></td>
+                        <td>{{ network.channel }}</td>
+                        <td>{{ network.security === 'none' ? 'Open' : network.security }}</td>
+                        <td>
+                            <button class="btn btn-xs btn-default" ng-show="network.encryption" ng-disabled="working()" ng-click="select(network)">Select</button>
+                            <em ng-hide="network.encryption">Not supported</em>
+                        </td>
+                    </tr>
+                    <tr ng-hide="networks.length"><td colspan="5" class="text-center"><em>{{ networks ? 'No Networks Found' : 'Push Scan to find networks' }}</em></td></tr>
+                </tbody>
+            </table>
+        </div>
+        <div class="panel-body" ng-show="selected">
+            <p class="text-warning" ng-show="selected.signal < -75">The signal is weak, so the connection can fail or be slow. Move the Pineapple nearer to this access point.</p>
+            <form class="form-inline" ng-submit="ready() && !working() && connect()">
+                <strong>{{ selected.ssid }}</strong>&nbsp;
+                <span ng-show="selected.encryption !== 'none'">
+                    <input type="{{ form.show ? 'text' : 'password' }}" class="form-control" placeholder="Wi-Fi password" autocomplete="off" maxlength="64" ng-model="form.key">
+                    <label><input type="checkbox" ng-model="form.show"> Show</label>
+                </span>
+                <span class="text-warning" ng-show="selected.encryption === 'none'">This network has no encryption.</span>
+                <button type="submit" class="btn btn-success" ng-disabled="!ready() || working()">Connect</button>
+                <button type="button" class="btn btn-default" ng-click="select(null)">Cancel</button>
+            </form>
+        </div>
+        <div class="panel-footer"><small>Only 2.4 GHz networks are available. The Pineapple's own Wi-Fi changes to the channel of the selected network. If the connection is lost for 3 minutes, it is paused, so that the Pineapple's own Wi-Fi can operate. Use only networks that you have permission to share.</small></div>
+    </div>
+</div>

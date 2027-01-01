@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PineAppleX — defensive Wi‑Fi audit modules for the WiFi Pineapple NANO</title>
+<meta name="description" content="A suite of defensive Wi-Fi audit modules for the Hak5 WiFi Pineapple NANO: client sessions, live HTTP and HTTPS destinations, internet uplink, and a passive deauthentication monitor.">
+<style>
+:root{
+  --green:#1f7a3d; --green-d:#155e2d; --leaf:#2e9e52; --gold:#f6c945; --gold-d:#e0aa12;
+  --ink:#10231a; --muted:#5c6b62; --bg:#f7faf7; --card:#ffffff; --line:#e2ece4; --code:#0e1f16;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:var(--ink);background:var(--bg)}
+a{color:var(--green);text-decoration:none}
+a:hover{text-decoration:underline}
+.wrap{max-width:1080px;margin:0 auto;padding:0 20px}
+/* nav */
+nav{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.88);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+nav .wrap{display:flex;align-items:center;gap:22px;height:60px}
+.brand{display:flex;align-items:center;gap:9px;font-weight:800;font-size:19px;color:var(--ink)}
+.brand .pin{font-size:22px}
+nav .links{margin-left:auto;display:flex;gap:22px;font-weight:600;font-size:15px}
+nav .links a{color:var(--muted)}
+nav .links a:hover{color:var(--green)}
+@media(max-width:640px){nav .links{display:none}}
+/* hero */
+header{background:radial-gradient(1200px 500px at 80% -10%,#fdf3cf 0,transparent 60%),linear-gradient(180deg,#eef7ef,#f7faf7);border-bottom:1px solid var(--line)}
+.hero{padding:74px 20px 64px;text-align:center}
+.hero h1{font-size:clamp(40px,7vw,64px);line-height:1.05;margin:0 0 14px;letter-spacing:-1px}
+.hero h1 .x{color:var(--gold-d)}
+.hero p.lead{font-size:clamp(17px,2.5vw,21px);color:var(--muted);max-width:720px;margin:0 auto 26px}
+.btns{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:12px 22px;border-radius:10px;font-weight:700;border:1px solid transparent}
+.btn.primary{background:var(--green);color:#fff}
+.btn.primary:hover{background:var(--green-d);text-decoration:none}
+.btn.ghost{background:#fff;color:var(--ink);border-color:var(--line)}
+.btn.ghost:hover{text-decoration:none;border-color:var(--leaf)}
+.tags{display:flex;gap:9px;justify-content:center;flex-wrap:wrap;margin-top:26px}
+.tag{font-size:13px;font-weight:600;padding:5px 12px;border-radius:999px;background:#fff;border:1px solid var(--line);color:var(--muted)}
+/* sections */
+section{padding:64px 0}
+h2{font-size:30px;letter-spacing:-.5px;margin:0 0 8px}
+.sub{color:var(--muted);margin:0 0 30px;font-size:17px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(235px,1fr));gap:18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:22px;transition:transform .15s,box-shadow .15s}
+.card:hover{transform:translateY(-3px);box-shadow:0 14px 34px -18px rgba(16,40,26,.35)}
+.card .ic{font-size:30px}
+.card h3{margin:12px 0 6px;font-size:19px}
+.card p{margin:0;color:var(--muted);font-size:15px}
+.badge{display:inline-block;margin-top:13px;font-size:12px;font-weight:700;color:var(--green);background:#eaf6ec;border-radius:7px;padding:3px 9px}
+.alt{background:#fff;border-block:1px solid var(--line)}
+.shot{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:14px;box-shadow:0 24px 50px -30px rgba(16,40,26,.4)}
+/* specs table */
+table.spec{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+table.spec td{padding:13px 16px;border-bottom:1px solid var(--line)}
+table.spec tr:last-child td{border-bottom:0}
+table.spec td:first-child{font-weight:700;width:210px;background:#fafdfa}
+/* steps */
+.steps{counter-reset:s;display:grid;gap:18px}
+.step{display:grid;grid-template-columns:42px minmax(0,1fr);gap:16px}
+@media(max-width:640px){table.spec td:first-child{width:36%}section{padding:44px 0}}
+.step .n{counter-increment:s;width:42px;height:42px;border-radius:12px;background:var(--gold);color:var(--ink);font-weight:800;display:flex;align-items:center;justify-content:center;font-size:18px}
+.step h3{margin:6px 0 8px;font-size:18px}
+pre{position:relative;background:var(--code);color:#dff3e4;border-radius:12px;padding:16px;overflow:auto;font:13.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;margin:0}
+pre .c{color:#7fa890}
+.copy{position:absolute;top:9px;right:9px;background:rgba(255,255,255,.1);color:#cfe6d6;border:0;border-radius:7px;padding:5px 9px;font-size:12px;cursor:pointer}
+.copy:hover{background:rgba(255,255,255,.2)}
+/* safety */
+.safe{background:linear-gradient(180deg,#fff8e3,#fff);border:1px solid #f3e2a8;border-radius:16px;padding:24px 26px}
+.safe ul{margin:12px 0 0;padding-left:20px}
+.safe li{margin:6px 0}
+footer{padding:40px 0;color:var(--muted);font-size:14px;text-align:center;border-top:1px solid var(--line)}
+</style>
+</head>
+<body>
+
+<nav><div class="wrap">
+  <a class="brand" href="#top"><span class="pin">🍍</span> PineAppleX</a>
+  <div class="links">
+    <a href="#modules">Modules</a>
+    <a href="#look">Look</a>
+    <a href="#devices">Devices</a>
+    <a href="#install">Install</a>
+    <a href="#safety">Safety</a>
+    <a href="https://github.com/gadominas/PineAppleX">GitHub</a>
+  </div>
+</div></nav>
+
+<header id="top"><div class="wrap hero">
+  <h1>PineApple<span class="x">X</span></h1>
+  <p class="lead">Defensive Wi‑Fi audit modules for the Hak5 WiFi Pineapple NANO. See who is connected to your lab network, which sites the devices contact, and how much data they use.</p>
+  <div class="btns">
+    <a class="btn primary" href="#install">⚙️ Install</a>
+    <a class="btn ghost" href="https://github.com/gadominas/PineAppleX">★ View on GitHub</a>
+  </div>
+  <div class="tags">
+    <span class="tag">WiFi Pineapple NANO</span>
+    <span class="tag">Firmware 2.7.0</span>
+    <span class="tag">Defensive only</span>
+    <span class="tag">Runs on your own network</span>
+  </div>
+</div></header>
+
+<section id="modules"><div class="wrap">
+  <h2>The modules</h2>
+  <p class="sub">Three dashboard modules for the Pineapple, and a passive monitor for the Mac.</p>
+  <div class="grid">
+    <div class="card"><div class="ic">👥</div><h3>WiFi Sessions</h3>
+      <p>Each connected client: traffic, session time, signal, and the last 5 domains it looked up. Save the list as CSV.</p>
+      <span class="badge">Dashboard module</span></div>
+    <div class="card"><div class="ic">🔎</div><h3>HTTP Traffic</h3>
+      <p>A live list of web requests with filters. A label marks the pages that a person probably opened.</p>
+      <span class="badge">Dashboard module</span></div>
+    <div class="card"><div class="ic">🌐</div><h3>Internet Uplink</h3>
+      <p>Connect the Pineapple to a Wi‑Fi network and share the internet with its clients. If a connection fails, the earlier settings come back.</p>
+      <span class="badge">Dashboard module</span></div>
+    <div class="card"><div class="ic">🛡️</div><h3>Deauth Monitor</h3>
+      <p>Finds deauthentication and disassociation frames, names the affected devices, and recommends mitigations. It only listens.</p>
+      <span class="badge">Mac command line</span></div>
+  </div>
+</div></section>
+
+<section id="look" class="alt"><div class="wrap">
+  <h2>See what a device really sends</h2>
+  <p class="sub">HTTP shows the method and the full path. HTTPS shows only the host name, because the other data is encrypted.</p>
+  <img class="shot" src="img/HttpMonitor.png" width="1280" height="700" alt="HTTP Traffic module: a table of web requests with the device, type, method, host and path">
+  <p class="sub" style="margin:34px 0 14px"><strong>WiFi Sessions</strong> shows the traffic, the session time, and the last 5 domains of each client.</p>
+  <img class="shot" src="img/WifiSessions.png" width="1280" height="700" alt="WiFi Sessions module: connected clients with traffic, signal and recent sites">
+  <p class="sub" style="margin:14px 0 0;font-size:14px">The pictures show sample data.</p>
+</div></section>
+
+<section id="devices"><div class="wrap">
+  <h2>Supported devices</h2>
+  <p class="sub">Made for the WiFi Pineapple NANO on firmware 2.7.0.</p>
+  <table class="spec">
+    <tr><td>Hardware</td><td>Hak5 <strong>WiFi Pineapple NANO</strong></td></tr>
+    <tr><td>Firmware</td><td><strong>2.7.0</strong> (OpenWrt 19.07, Python 2.7)</td></tr>
+    <tr><td>Control computer</td><td>macOS with <code>ssh</code>; the Mac monitor also needs Python 3.10 or later</td></tr>
+    <tr><td>Radio</td><td>The built-in 2.4 GHz radio</td></tr>
+    <tr><td>Other models</td><td>Not tested (TETRA, Mark VII)</td></tr>
+  </table>
+</div></section>
+
+<section id="install" class="alt"><div class="wrap">
+  <h2>Install</h2>
+  <p class="sub">Connect the NANO with the USB cable. It is then at <strong>172.16.42.1</strong>.</p>
+  <div class="steps">
+    <div class="step"><div class="n">1</div><div>
+      <h3>Get the code</h3>
+      <pre><button class="copy">Copy</button>git clone https://github.com/gadominas/PineAppleX.git
+cd PineAppleX</pre></div></div>
+    <div class="step"><div class="n">2</div><div>
+      <h3>Install a module</h3>
+      <pre><button class="copy">Copy</button><span class="c"># pick the modules you want</span>
+./install_module.sh WifiSessions
+./install_module.sh HttpMonitor
+./install_module.sh InternetUplink
+<span class="c"># optional: branches in the Modules menu</span>
+./install_menu.sh</pre></div></div>
+    <div class="step"><div class="n">3</div><div>
+      <h3>Open it</h3>
+      <p style="margin:4px 0 0">Go to <a href="http://172.16.42.1:1471">http://172.16.42.1:1471</a>, log in, select the module under <strong>Modules</strong>, and push <strong>Start</strong>.</p></div></div>
+  </div>
+  <p class="sub" style="margin:26px 0 0">Full instructions, SSH key setup, and the Mac deauth tool are in the <a href="https://github.com/gadominas/PineAppleX#readme">README</a>.</p>
+</div></section>
+
+<section id="safety"><div class="wrap">
+  <h2>Safety, ethics, and law</h2>
+  <p class="sub">PineAppleX is for authorized, defensive use only.</p>
+  <div class="safe">
+    <strong>Use it only on a network that you own or have written permission to test.</strong>
+    <ul>
+      <li>The HTTP Traffic and WiFi Sessions modules record where people go. Tell the users of the network.</li>
+      <li>Do not publish a capture or a log. It contains the private data of real devices.</li>
+      <li>The Deauth Monitor only listens. It never transmits. Do not add code that forges frames.</li>
+      <li>Your local law on monitoring and data protection applies. You are responsible for your use.</li>
+    </ul>
+  </div>
+</div></section>
+
+<footer><div class="wrap">
+  🍍 <strong>PineAppleX</strong> — defensive Wi‑Fi audit modules for the WiFi Pineapple NANO.
+  <br><a href="https://github.com/gadominas/PineAppleX">GitHub</a> · <a href="https://github.com/gadominas/PineAppleX#readme">Documentation</a> · <a href="#safety">Safety</a>
+</div></footer>
+
+<script>
+document.querySelectorAll('.copy').forEach(function(b){
+  b.addEventListener('click', function(){
+    var text = b.parentNode.innerText.replace(/^Copy\n?/,'').trim();
+    navigator.clipboard.writeText(text).then(function(){
+      b.textContent='Copied'; setTimeout(function(){b.textContent='Copy'},1200);
+    });
+  });
+});
+</script>
+</body>
+</html>

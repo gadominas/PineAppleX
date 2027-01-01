@@ -1,0 +1,70 @@
+<div ng-controller="WifiSessionsController">
+    <div class="alert alert-danger" ng-show="error">{{ error }}</div>
+
+    <div class="panel panel-default">
+        <div class="panel-heading">
+            <h3 class="panel-title">WiFi Sessions
+                <span class="label" ng-class="running ? 'label-success' : 'label-default'">{{ running ? 'Recording' : 'Stopped' }}</span>
+            </h3>
+        </div>
+        <div class="panel-body">
+            <div class="row text-center">
+                <div class="col-xs-6 col-md-3"><h2>{{ running ? state.active.length || 0 : '-' }}</h2>CONNECTED NOW</div>
+                <div class="col-xs-6 col-md-3"><h2>{{ state.sessions || 0 }}</h2>SESSIONS RECORDED</div>
+                <div class="col-xs-6 col-md-3"><h2>{{ bytes(state.down) }}</h2>DOWNLOAD, NOW {{ bytes(running ? sum('down_rate') : 0) }}/s</div>
+                <div class="col-xs-6 col-md-3"><h2>{{ bytes(state.up) }}</h2>UPLOAD, NOW {{ bytes(running ? sum('up_rate') : 0) }}/s</div>
+            </div>
+            <hr>
+            <button class="btn btn-success" ng-hide="running" ng-disabled="working || !loaded" ng-click="send('start')">Start</button>
+            <button class="btn btn-danger" ng-show="running" ng-disabled="working" ng-click="send('stop')">Stop</button>
+            <button class="btn btn-default" ng-disabled="working" ng-click="send('clear')">Clear History</button>
+            <button class="btn btn-default" ng-disabled="!state" ng-click="download()">Download CSV</button>
+        </div>
+    </div>
+
+    <div class="panel panel-default">
+        <div class="panel-heading"><h3 class="panel-title">{{ running ? 'Connected Clients' : 'Connected Clients (when recording stopped)' }}</h3></div>
+        <div class="table-responsive">
+            <table class="table table-hover">
+                <thead><tr><th>Device</th><th>IP Address</th><th>Network</th><th>Session Time</th><th>Download</th><th>Upload</th><th>Signal</th><th>Idle</th><th>Recent Sites (DNS)</th></tr></thead>
+                <tbody>
+                    <tr ng-repeat="session in state.active | orderBy:'-seconds' track by (session.ssid + session.mac)">
+                        <td><strong>{{ session.host || 'Unknown device' }}</strong><br><small>{{ session.mac }}</small></td>
+                        <td>{{ session.ip || '-' }}</td>
+                        <td>{{ session.ssid || '-' }}</td>
+                        <td>{{ duration(session.seconds) }}</td>
+                        <td>{{ bytes(session.down) }}<br><small>{{ bytes(running ? session.down_rate : 0) }}/s</small></td>
+                        <td>{{ bytes(session.up) }}<br><small>{{ bytes(running ? session.up_rate : 0) }}/s</small></td>
+                        <td>{{ session.signal === null ? '-' : session.signal + ' dBm' }}</td>
+                        <td>{{ duration(session.idle) }}</td>
+                        <td><small ng-repeat="site in session.sites">{{ site }}<br></small><small ng-hide="session.sites.length" class="text-muted">-</small></td>
+                    </tr>
+                    <tr ng-hide="state.active.length"><td colspan="9" class="text-center"><em>{{ running ? 'No Clients Connected' : 'Push Start to record sessions' }}</em></td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="panel panel-default">
+        <div class="panel-heading"><h3 class="panel-title">Ended Sessions</h3></div>
+        <div class="table-responsive">
+            <table class="table">
+                <thead><tr><th>Device</th><th>IP Address</th><th>Network</th><th>Ended</th><th>Session Time</th><th>Download</th><th>Upload</th><th>Recent Sites (DNS)</th></tr></thead>
+                <tbody>
+                    <tr ng-repeat="session in state.ended">
+                        <td><strong>{{ session.host || 'Unknown device' }}</strong><br><small>{{ session.mac }}</small></td>
+                        <td>{{ session.ip || '-' }}</td>
+                        <td>{{ session.ssid || '-' }}</td>
+                        <td>{{ ended(session) }}</td>
+                        <td>{{ duration(session.seconds) }}</td>
+                        <td>{{ bytes(session.down) }}</td>
+                        <td>{{ bytes(session.up) }}</td>
+                        <td><small ng-repeat="site in session.sites">{{ site }}<br></small><small ng-hide="session.sites.length" class="text-muted">-</small></td>
+                    </tr>
+                    <tr ng-hide="state.ended.length"><td colspan="8" class="text-center"><em>No Ended Sessions</em></td></tr>
+                </tbody>
+            </table>
+        </div>
+        <div class="panel-footer"><small>Download is traffic to the client, and upload is traffic from the client. <strong>Recent Sites</strong> shows the last 5 domains that each device looked up through the Pineapple's DNS, for a security audit. It does not show the content of the traffic, and it does not see names that a browser resolves with its own encrypted DNS. The history stays in RAM: it is lost when the Pineapple restarts.</small></div>
+    </div>
+</div>

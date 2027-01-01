@@ -1,0 +1,7 @@
+{
+    "title": "WiFi Sessions",
+    "author": "gadominas",
+    "version": "1.0",
+    "description": "Traffic and session time for each client of this access point",
+    "category": "Audit"
+}

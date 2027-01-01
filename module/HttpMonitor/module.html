@@ -1,0 +1,76 @@
+<div ng-controller="HttpMonitorController">
+    <div class="alert alert-danger" ng-show="error">{{ error }}</div>
+
+    <div class="panel panel-default">
+        <div class="panel-heading">
+            <h3 class="panel-title">HTTP Traffic
+                <span class="label" ng-class="running ? 'label-success' : 'label-default'">{{ running ? 'Capturing' : 'Stopped' }}</span>
+            </h3>
+        </div>
+        <div class="panel-body">
+            <button class="btn btn-success" ng-hide="running" ng-disabled="working || !loaded" ng-click="start()">Start</button>
+            <button class="btn btn-danger" ng-show="running" ng-disabled="working" ng-click="stop()">Stop</button>
+            <button class="btn btn-default" ng-disabled="working" ng-click="clear()">Clear</button>
+            <button class="btn btn-default" ng-class="live ? 'btn-default' : 'btn-warning'" ng-click="live = !live; live && refresh()">
+                {{ live ? 'Live' : 'Paused' }}
+            </button>
+            <button class="btn btn-default pull-right" ng-disabled="!state" ng-click="download()">Download CSV</button>
+            <span class="pull-right text-muted" style="margin:8px 10px 0 0">{{ state.count || 0 }} requests seen</span>
+        </div>
+    </div>
+
+    <div class="panel panel-default">
+        <div class="panel-body form-inline">
+            <div class="form-group">
+                <input type="text" class="form-control" style="min-width:320px" ng-model="filter.text" ng-change="apply()"
+                       placeholder="Filter by host, path, device, IP or user agent...">
+            </div>
+            <div class="form-group">
+                <select class="form-control" ng-model="filter.pages" ng-change="apply()">
+                    <option value="pages">Likely opened by a person</option>
+                    <option value="">All traffic</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <select class="form-control" ng-model="filter.scheme" ng-change="apply()">
+                    <option value="">HTTP and HTTPS</option>
+                    <option value="http">HTTP only</option>
+                    <option value="https">HTTPS only</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <select class="form-control" ng-model="filter.method" ng-change="apply()">
+                    <option value="">Any method</option>
+                    <option>GET</option><option>POST</option><option>PUT</option>
+                    <option>DELETE</option><option>HEAD</option><option>OPTIONS</option>
+                </select>
+            </div>
+            <label class="checkbox-inline">
+                <input type="checkbox" ng-model="filter.hideLocal" ng-change="apply()"> Hide the Pineapple's own requests
+            </label>
+            <span class="text-muted">Showing {{ shown.length }}<span ng-show="hidden">, {{ hidden }} background hidden</span></span>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-hover table-condensed">
+                <thead><tr><th>Time</th><th>Device</th><th>Type</th><th>Method</th><th>Host</th><th>Path</th><th>User Agent</th></tr></thead>
+                <tbody>
+                    <tr ng-repeat="r in shown track by $index" ng-class="{'bg-warning': r.scheme === 'http' && r.method !== 'GET' && r.method !== 'HEAD'}">
+                        <td><small>{{ time(r) }}</small> <span ng-if="r.hits > 1" class="badge" title="times seen">{{ r.hits }}</span></td>
+                        <td>{{ r.device || r.ip }}<br><small class="text-muted">{{ r.device ? r.ip : r.mac }}</small></td>
+                        <td><span ng-if="r.scheme === 'https'" class="label label-success">HTTPS</span><span ng-if="r.scheme === 'http'" class="label label-warning">HTTP</span></td>
+                        <td><strong ng-if="r.method">{{ r.method }}</strong><small ng-if="!r.method" class="text-muted">encrypted</small></td>
+                        <td style="word-break:break-all"><span ng-if="r.page" class="label label-primary" title="Likely opened by a person">PAGE</span> <span ng-class="{'text-muted': !r.page}">{{ r.host || '-' }}</span></td>
+                        <td style="word-break:break-all"><small ng-if="r.scheme === 'http'">{{ r.path }}</small><small ng-if="r.scheme === 'https'" class="text-muted">(encrypted &mdash; host only)</small></td>
+                        <td style="word-break:break-all"><small class="text-muted">{{ r.ua || '-' }}</small></td>
+                    </tr>
+                    <tr ng-hide="shown.length"><td colspan="7" class="text-center"><em>{{ running ? 'No matching requests yet' : 'Push Start to capture web traffic' }}</em></td></tr>
+                </tbody>
+            </table>
+        </div>
+        <div class="panel-footer">
+            <small ng-show="truncated()" class="text-danger">More than {{ shown.length }} requests match. Narrow the filter to see the rest.<br></small>
+            <small><span class="label label-primary">PAGE</span> <strong>Likely opened by a person</strong> is an estimate from the host name and the time. It can be wrong, and it does not see a page that uses a connection that is already open. Select <strong>All traffic</strong> to see everything.<br></small>
+            <small>For <strong>HTTP</strong> (port 80 and 8080) this shows the full path and the Host and User-Agent headers. For <strong>HTTPS</strong> (port 443) it shows only the host name from the TLS handshake, because the method and the path are encrypted; to see them you must decrypt the traffic, which needs a certificate on each client. It never records the body of a request. The data stays in RAM, and it is lost when the Pineapple restarts or you push Stop. HTTP/3 (QUIC) and connections that hide the host name are not shown. Capture only on a network that you own, and tell the users of the network.</small>
+        </div>
+    </div>
+</div>

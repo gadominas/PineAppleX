@@ -1,0 +1,7 @@
+{
+    "title": "HTTP Traffic",
+    "author": "gadominas",
+    "version": "1.0",
+    "description": "Live, filterable view of web destinations: HTTP paths and HTTPS host names, for a security audit",
+    "category": "Audit"
+}
