@@ -28,6 +28,8 @@ python3 deauth_monitor.py replay capture.pcap --bssid aa:bb:cc:dd:ee:ff
 
 Push Ctrl-C to stop `watch`. Ten frames in 10 seconds cause an alert. To change this, use `--threshold` and `--window`.
 
+`--channel N` moves the Pineapple's radio to channel N before the capture starts. The program reports the channel it listens on, and the summary names it.
+
 The log is `deauth-log.jsonl`. It contains device addresses. Do not publish it.
 
 ## Safe lab tests
@@ -55,9 +57,18 @@ Do not transmit forged deauthentication frames for these tests.
 
 ## Dashboard module
 
-A dashboard module does the same on the Pineapple, with a setup wizard. Push **Scan**, select a network, then push **Start watching**. The module has one 2.4 GHz radio, so it listens on the channel of the Pineapple's own Wi‑Fi. To watch another channel, set the Pineapple's Wi‑Fi to that channel. The module watches one network at a time.
+A dashboard module does the same on the Pineapple, with a setup wizard:
+
+1. Push **Scan** and select a network, or skip it.
+2. Choose the target: a **target IP** or a **target channel**.
+3. Push **Start watching**.
+
+The module has one 2.4 GHz radio, so it moves the radio to the channel of the target and restarts the monitor there. A target IP is looked up in the ARP and DHCP tables; when the device is not on the Pineapple's own Wi‑Fi, the module listens on every channel to find it. The page shows the phase, the channel, the counts, the deauth rate, and the number of restarts.
+
+The module watches one target at a time.
 
 ## Limits
 
-- The radio receives only 2.4 GHz, on one channel at a time.
+- The radio receives only 2.4 GHz, on one channel at a time. A channel move drops the clients of the Pineapple's own Wi‑Fi for a few seconds.
+- Locating a target IP by listening takes up to 20 seconds, and a quiet device may not be found.
 - A monitor does not receive all frames. Zero alerts is not proof that the network is safe.

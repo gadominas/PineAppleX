@@ -3,6 +3,18 @@
 
 It only receives. It writes its state to /tmp/deauthmon/state.json once per
 second, and the web interface reads that file.
+
+The setup wizard chooses a target in one of three ways:
+
+  bssid      watch one access point (on the channel of the Pineapple's Wi-Fi)
+  channel    move the radio to a channel and watch everything on it
+  target_ip  find the channel that this IP uses, move the radio there,
+             and watch
+
+The radio has one channel. When the target needs another channel, the
+monitor interface is removed, the access point moves, and the capture
+restarts on the new channel. The state reports the phase, the channel, and
+the number of restarts, so the page can show what is happening.
 """
 import codecs
 import errno
@@ -19,12 +31,17 @@ from collections import deque
 FOLDER = "/tmp/deauthmon"
 CONFIG, STATE, LOG = [os.path.join(FOLDER, n) for n in ("config.json", "state.json", "log.jsonl")]
 INTERFACE = "dmon1"
+AP_INTERFACE = "wlan0"                 # the access point sets the one radio channel
+PHY = "phy0"
 FILTER = "type mgt subtype deauth or type mgt subtype disassoc or type mgt subtype beacon"
 BROADCAST = "ff:ff:ff:ff:ff:ff"
 WINDOW, COOLDOWN = 10.0, 30.0
+RATE_WINDOW = 10.0                     # the window of the frames-per-second rate
 LOG_LIMIT = 512 * 1024
 AP_LIMIT, AP_MAX_AGE = 200, 300
-CHANNEL_SOURCE = "wlan0"                 # the access point sets the one radio channel
+CHANNELS = range(1, 14)                # 2.4 GHz only
+LISTEN_SECONDS = 1.5                   # listen time per channel while locating
+SETTLE_SECONDS = 6                     # wait for the radio after a channel change
 
 
 def mac(data):
@@ -133,6 +150,7 @@ class Monitor(object):
     def __init__(self):
         self.bssids, self.threshold = set(), 10
         self.mode, self.target = "scan", ""
+        self.wanted_channel, self.target_ip = None, ""
         self.signature, self.current_channel = None, None
         self.clear()
 
@@ -142,21 +160,32 @@ class Monitor(object):
         self.counts = {"deauth": 0, "disassoc": 0, "alert": 0}
         self.aps, self.windows, self.last_alert = {}, {}, {}
         self.events, self.alerts = deque(maxlen=50), deque(maxlen=20)
+        self.rate_frames, self.last_deauth = deque(), None
 
     def configure(self, config):
-        """Read the config. Return True if the mode or the target changed."""
+        """Read the config. Return True if the target or the mode changed."""
         target = str(config.get("bssid", "")).lower()
-        signature = (config.get("mode"), target, config.get("nonce"))
+        channel = config.get("channel")
+        channel = int(channel) if channel else None
+        if channel is not None and not 1 <= channel <= 13:
+            channel = None
+        target_ip = str(config.get("target_ip", "")).strip()
+        signature = (config.get("mode"), target, channel, target_ip, config.get("nonce"))
         changed = signature != self.signature
         self.signature = signature
-        self.mode = "watch" if config.get("mode") == "watch" and target else "scan"
+        self.mode = "watch" if config.get("mode") == "watch" and (target or channel or target_ip) else "scan"
         self.target = target if self.mode == "watch" else ""
-        self.bssids = set([self.target]) if self.target else set()
+        self.wanted_channel = channel if self.mode == "watch" else None
+        self.target_ip = target_ip if self.mode == "watch" else ""
+        # A watch with no BSSID counts every access point on the channel.
+        self.bssids = set([self.target]) if self.target else (None if self.mode == "watch" else set())
         self.threshold = max(1, min(1000, int(config.get("threshold", 10))))
         if changed and self.mode == "watch":                # a new target starts a clean count
             self.events.clear()
             self.alerts.clear()
             self.counts = {"deauth": 0, "disassoc": 0, "alert": 0}
+            self.rate_frames.clear()
+            self.last_deauth = None
         return changed
 
     def process(self, now, frame):
@@ -168,7 +197,7 @@ class Monitor(object):
             if bssid in self.aps or len(self.aps) < AP_LIMIT:
                 self.aps[bssid] = dict(frame, seen=now)
             return []
-        if bssid not in self.bssids:
+        if self.bssids is not None and bssid not in self.bssids:
             return []
         ap = self.aps.get(bssid, {})
         client = frame["dst"] if frame["src"] == bssid else frame["src"]
@@ -176,6 +205,11 @@ class Monitor(object):
         self.counts[frame["kind"]] += 1
         self.events.appendleft(event)
         records = [event]
+        if frame["kind"] == "deauth":
+            self.last_deauth = now
+        self.rate_frames.append(now)
+        while self.rate_frames and now - self.rate_frames[0] > RATE_WINDOW:
+            self.rate_frames.popleft()
         # Retries repeat one frame, and protected frames cannot be forged.
         if frame["retry"] or frame["protected"]:
             return records
@@ -199,6 +233,12 @@ class Monitor(object):
             records.append(alert)
         return records
 
+    def rate(self, now):
+        """Deauth and disassoc frames per second over the last RATE_WINDOW."""
+        while self.rate_frames and now - self.rate_frames[0] > RATE_WINDOW:
+            self.rate_frames.popleft()
+        return round(len(self.rate_frames) / RATE_WINDOW, 1)
+
     def state(self, now, error=None):
         for bssid in [b for b, ap in self.aps.items() if now - ap["seen"] > AP_MAX_AGE]:
             del self.aps[bssid]
@@ -213,10 +253,15 @@ class Monitor(object):
                 "mode": self.mode, "target": self.target, "channel": self.current_channel,
                 "scanning": self.mode == "scan",
                 "captured": self.captured, "received": self.received, "counts": self.counts,
+                "rate": self.rate(now),
+                "last_deauth": self.last_deauth,
+                "last_deauth_age": int(now - self.last_deauth) if self.last_deauth is not None else None,
                 "aps": [aged(ap) for ap in self.aps.values()],
                 "events": [aged(e) for e in self.events],
                 "alerts": [aged(a) for a in self.alerts]}
 
+
+# ------------------------------------------------------------------- system
 
 def uptime():
     """A clock that does not jump when the login page sets the time."""
@@ -251,10 +296,269 @@ def output(command):
         return codecs.utf_8_decode(process.communicate()[0], "replace", True)[0]
 
 
-def current_channel(interface):
-    """The channel of the radio, read from the access point interface."""
-    match = re.search(r"channel (\d+)", output(["iw", "dev", interface, "info"]))
-    return int(match.group(1)) if match else None
+def is_mac(text):
+    return re.match(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$", text) is not None
+
+
+def mac_for_ip(lines, ip):
+    """Return the MAC of an IP from ARP table or DHCP lease lines.
+
+    The ARP table has the IP in the first column and the MAC in the fourth.
+    A DHCP lease has the MAC in the second column and the IP in the third.
+    """
+    for line in lines:
+        fields = line.split()
+        if len(fields) >= 4 and fields[0] == ip and is_mac(fields[3]):
+            return fields[3].lower()
+        if len(fields) >= 3 and fields[2] == ip and is_mac(fields[1]):
+            return fields[1].lower()
+    return None
+
+
+def resolve_target(ip):
+    """Return the MAC address of a target IP, from the ARP table or the
+    DHCP leases, or None. The ARP table shows the clients of the Pineapple's
+    own access point; the leases show the ones that asked for an address."""
+    if not re.match(r"^\d{1,3}(\.\d{1,3}){3}$", ip):
+        return None
+    for path in ("/proc/net/arp", "/tmp/dhcp.leases"):
+        try:
+            with open(path) as source:
+                found = mac_for_ip(source, ip)
+        except IOError:
+            continue
+        if found:
+            return found
+    return None
+
+
+class Radio(object):
+    """The one 2.4 GHz radio. The access point interface sets its channel,
+    and the monitor interface follows it."""
+
+    def channel(self):
+        match = re.search(r"channel (\d+)", output(["iw", "dev", AP_INTERFACE, "info"]))
+        return int(match.group(1)) if match else None
+
+    def set_channel(self, channel):
+        """Move the radio. Return True when it reports the new channel."""
+        run(["iw", "dev", AP_INTERFACE, "set", "channel", str(channel)])
+        if self._settled(channel):
+            return True
+        # Some drivers only take the channel through the configuration.
+        run(["uci", "set", "wireless.radio0.channel=%d" % channel])
+        run(["uci", "commit", "wireless"])
+        run(["wifi", "reload"])
+        return self._settled(channel)
+
+    def _settled(self, channel):
+        for _ in range(SETTLE_SECONDS * 2):
+            if self.channel() == channel:
+                return True
+            time.sleep(0.5)
+        return False
+
+    def station(self, address):
+        """True when the client is associated with the Pineapple's own
+        access point. Then it is already on the channel of that access
+        point, and no channel change is needed."""
+        return run(["iw", "dev", AP_INTERFACE, "station", "get", address]) == 0
+
+
+class Capture(object):
+    """tcpdump on the monitor interface. It can stop and start again, so a
+    channel change restarts the capture."""
+
+    def __init__(self):
+        self.process, self.reader = None, PcapReader()
+
+    def start(self):
+        run(["iw", "dev", INTERFACE, "del"])
+        if run(["iw", "phy", PHY, "interface", "add", INTERFACE, "type", "monitor"]):
+            return False
+        if run(["ifconfig", INTERFACE, "up"]):
+            return False
+        with open(os.devnull, "w") as null:
+            self.process = subprocess.Popen(
+                ["tcpdump", "-i", INTERFACE, "-s", "512", "-U", "-w", "-", FILTER],
+                stdout=subprocess.PIPE, stderr=null)
+        return True
+
+    def stop(self):
+        if self.process is not None and self.process.poll() is None:
+            self.process.terminate()
+            self.process.wait()
+        self.process = None
+        self.reader = PcapReader()
+        run(["ifconfig", INTERFACE, "down"])
+        run(["iw", "dev", INTERFACE, "del"])
+
+    def packets(self, timeout):
+        """Yield the packets that arrive within the timeout. Raise when the
+        capture dies."""
+        if self.process is None:
+            return
+        try:
+            ready = select.select([self.process.stdout], [], [], timeout)[0]
+        except (OSError, select.error) as problem:
+            if problem.args[0] == errno.EINTR:
+                return
+            raise
+        if not ready:
+            return
+        data = os.read(self.process.stdout.fileno(), 65536)
+        if data == b"":
+            raise RuntimeError("the capture stopped")
+        for packet in self.reader.feed(data):
+            yield packet
+
+
+class Session(object):
+    """Ties the monitor to the radio and the capture, and turns a config
+    change into a plan: resolve the target, find its channel, and restart
+    the capture on that channel.
+
+    Phases: idle, scanning, watching, locating, restarting, failed.
+    """
+
+    def __init__(self, monitor, radio, capture):
+        self.monitor, self.radio, self.capture = monitor, radio, capture
+        self.phase, self.error = "idle", None
+        self.wanted, self.restarts = None, 0
+        self.target = {}                    # ip, mac, bssid of the current target
+        self.locate = None                  # {"channel", "tried", "total"}
+        self.config_text, self.next_config = None, 0
+        self.locate_mac = None
+
+    # ---- configuration ----
+
+    def read_config(self, now):
+        if now < self.next_config or not os.path.exists(CONFIG):
+            return
+        self.next_config = now + 1
+        with open(CONFIG) as source:
+            text = source.read()
+        if text == self.config_text:
+            return
+        try:
+            config = json.loads(text)
+        except ValueError:
+            return                          # a half-written file: try again
+        self.config_text = text
+        if self.monitor.configure(config):
+            self.plan(config)
+
+    def plan(self, config):
+        """Decide what to do after a config change. It only sets the phase;
+        the next tick runs it, so the page can show the restarting phase."""
+        self.error, self.locate, self.locate_mac = None, None, None
+        self.target = {"ip": self.monitor.target_ip or None,
+                       "mac": None, "bssid": self.monitor.target or None}
+        if self.monitor.mode != "watch":
+            self.wanted = None
+            self.phase = "restarting"
+            return
+        wanted = self.monitor.wanted_channel
+        if self.monitor.target_ip and not self.monitor.target:
+            mac = resolve_target(self.monitor.target_ip)
+            self.target["mac"] = mac
+            if mac is None:
+                self.error = ("no ARP or DHCP entry for %s. The device must be "
+                              "connected to the Pineapple, or choose the "
+                              "channel or the network instead" % self.monitor.target_ip)
+                self.phase = "failed"
+                return
+            if self.radio.station(mac):
+                wanted = self.radio.channel()      # the client is on the Pineapple's own AP
+            else:
+                if not self.capture.start():
+                    self.error = "the monitor interface did not start"
+                    self.phase = "failed"
+                    return
+                self.phase, self.locate_mac = "locating", mac
+                self.locate = {"channel": None, "tried": 0, "total": len(CHANNELS)}
+                self.wanted = None
+                return
+        self.wanted = wanted
+        self.phase = "restarting"
+
+    # ---- the phases ----
+
+    def restart_capture(self):
+        """Start the capture on the current channel. A restart gives the
+        target a clean count and shows on the page that it happened."""
+        self.phase = "restarting"
+        self.capture.stop()
+        if not self.capture.start():
+            self.error = "the monitor interface did not start"
+            self.phase = "failed"
+            return
+        self.restarts += 1
+        self.phase = "watching" if self.monitor.mode == "watch" else "scanning"
+
+    def do_restart(self):
+        """Move the radio to the wanted channel, then restart the capture."""
+        self.capture.stop()
+        if (self.wanted is not None and self.wanted != self.radio.channel()
+                and not self.radio.set_channel(self.wanted)):
+            self.error = "the radio did not move to channel %d" % self.wanted
+        self.restart_capture()
+        if self.phase != "failed" and self.wanted is not None:
+            self.monitor.current_channel = self.radio.channel()
+
+    def do_locate_step(self):
+        """Listen on one channel for the target MAC or BSSID. Return when
+        the channel is found, the survey ends, or the target is lost."""
+        wanted = set([address.lower() for address in
+                      (self.locate_mac, self.monitor.target) if address])
+        channel = CHANNELS[self.locate["tried"]]
+        self.locate["channel"] = channel
+        self.radio.set_channel(channel)
+        found = False
+        deadline = time.time() + LISTEN_SECONDS
+        while time.time() < deadline:
+            for packet in self.capture.packets(0.2):
+                frame = parse(packet)
+                if frame and (frame["src"] in wanted or frame["dst"] in wanted
+                              or frame["bssid"] in wanted):
+                    found = True
+                    break
+            if found:
+                break
+        self.locate["tried"] += 1
+        if found:
+            self.wanted, self.phase = channel, "restarting"
+            return
+        if self.locate["tried"] >= self.locate["total"]:
+            self.error = ("%s was not heard on any channel. It may be quiet, "
+                          "or out of range" % (self.locate_mac or "the target"))
+            self.phase = "failed"
+
+    def tick(self, now):
+        """One step of the main loop. The phase that a plan set runs on the
+        next tick, so the restarting phase reaches the state file. Returns
+        the packets of this step."""
+        before = self.phase
+        self.read_config(now)
+        self.monitor.current_channel = self.radio.channel()
+        if before == "restarting":
+            self.do_restart()
+        elif before == "locating":
+            self.do_locate_step()
+        packets = []
+        if self.capture.process is not None and self.phase not in ("restarting", "locating"):
+            try:
+                packets = list(self.capture.packets(0.5))
+            except RuntimeError as problem:
+                self.error = str(problem)
+                self.phase = "failed"
+        return packets
+
+    def state(self, now):
+        state = self.monitor.state(now, self.error)
+        state.update(phase=self.phase, wanted_channel=self.wanted,
+                     restarts=self.restarts, target=self.target, locate=self.locate)
+        return state
 
 
 def main():
@@ -264,58 +568,24 @@ def main():
     monitor, flags = Monitor(), {"stop": False, "clear": False}
     signal.signal(signal.SIGTERM, lambda *_: flags.update(stop=True))
     signal.signal(signal.SIGHUP, lambda *_: flags.update(clear=True))
-    capture, error, config_text = None, None, None
+    session = Session(monitor, Radio(), Capture())
     try:
-        run(["iw", "dev", INTERFACE, "del"])
-        if run(["iw", "phy", "phy0", "interface", "add", INTERFACE, "type", "monitor"]) \
-                or run(["ifconfig", INTERFACE, "up"]):
-            raise RuntimeError("the monitor interface did not start")
-        with open(os.devnull, "w") as null:
-            capture = subprocess.Popen(
-                ["tcpdump", "-i", INTERFACE, "-s", "512", "-U", "-w", "-", FILTER],
-                stdout=subprocess.PIPE, stderr=null)
-        reader, next_write = PcapReader(), 0
-        monitor.current_channel = current_channel(CHANNEL_SOURCE)
         while not flags["stop"]:
-            try:
-                ready = select.select([capture.stdout], [], [], 0.5)[0]
-                data = os.read(capture.stdout.fileno(), 65536) if ready else None
-            except (OSError, select.error) as problem:
-                if problem.args[0] == errno.EINTR:
-                    continue
-                raise
             now = uptime()
-            if data == b"":
-                raise RuntimeError("the capture stopped")
             if flags["clear"]:
                 flags["clear"] = False
                 monitor.clear()
-            for packet in reader.feed(data or b""):
+            for packet in session.tick(now):
                 frame = parse(packet)
                 records = monitor.process(now, frame) if frame else []
                 if records:
                     write_log(records)
-            if now >= next_write:
-                next_write = now + 1
-                monitor.current_channel = current_channel(CHANNEL_SOURCE)
-                if os.path.exists(CONFIG):
-                    with open(CONFIG) as source:
-                        text = source.read()
-                    if text != config_text:
-                        try:
-                            monitor.configure(json.loads(text))
-                            config_text = text
-                        except ValueError:
-                            pass                     # try again in one second
-                write_state(monitor.state(now))
+            write_state(session.state(uptime()))
     except Exception as problem:
-        error = str(problem)
+        session.error = str(problem)
     finally:
-        if capture is not None and capture.poll() is None:
-            capture.terminate()
-            capture.wait()
-        run(["iw", "dev", INTERFACE, "del"])
-        write_state(monitor.state(uptime(), error))
+        session.capture.stop()
+        write_state(session.state(uptime(), session.error))
 
 
 if __name__ == "__main__":

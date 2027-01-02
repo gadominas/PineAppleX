@@ -18,7 +18,7 @@ The pictures show sample data.
 | **HTTP Traffic** | Shows the web requests of the clients, and marks the pages that a person probably opened. | In use on a NANO |
 | **Internet Uplink** | Connects the Pineapple to a Wi‑Fi network and shares the internet connection. | In use on a NANO |
 | **Deauth Monitor** (Mac program) | Logs deauthentication frames. It only receives. | Tested with recorded frames. Not tested with a real attack |
-| **Deauth Monitor** (module) | A dashboard wizard: scan, choose a network, watch for deauth frames. | Runs on a NANO. Detection not proven with a real attack |
+| **Deauth Monitor** (module) | A dashboard wizard: scan, choose a target (IP or channel), restart the monitor on that channel, watch. | Runs on a NANO. Detection not proven with a real attack |
 
 ## Supported devices
 
@@ -140,8 +140,11 @@ Connects the Pineapple to a 2.4 GHz Wi‑Fi network and shares that internet wit
 ```
 python3 deauth_monitor.py scan
 python3 deauth_monitor.py watch --bssid aa:bb:cc:dd:ee:ff
+python3 deauth_monitor.py watch --bssid aa:bb:cc:dd:ee:ff --channel 6
 python3 deauth_monitor.py replay capture.pcap --bssid aa:bb:cc:dd:ee:ff
 ```
+
+`--channel` moves the Pineapple's radio to that channel before the capture starts, and the program reports the channel it listens on.
 
 Read the [guide of the deauthentication monitor](docs/deauth-monitor.md) for the safe lab tests, the alerts, and the mitigations.
 
@@ -149,11 +152,18 @@ Read the [guide of the deauthentication monitor](docs/deauth-monitor.md) for the
 
 A dashboard version with a setup wizard. Install it with `./install_module.sh DeauthMonitor`.
 
-1. Push **Scan**. The module lists the networks that it hears.
-2. Select one network in the list.
-3. Push **Start watching**. The module counts the frames and shows alerts.
+1. Push **Scan**. The module lists the networks that it hears. Select one, or skip it.
+2. Choose the target: a **target IP** or a **target channel**.
+3. Push **Start watching**.
 
-The Pineapple has one 2.4 GHz radio. The module listens on the channel of the Pineapple's own Wi‑Fi. To watch another channel, set the Pineapple's Wi‑Fi to that channel, then scan again. The module watches one network at a time. It only receives.
+The Pineapple has one 2.4 GHz radio, so the module moves the radio to the channel of the target and restarts the monitor there:
+
+- **Target IP** — the module looks the IP up in the ARP and DHCP tables. If the device is on the Pineapple's own Wi‑Fi, it listens on the current channel. If not, it listens on every channel to find the device, then restarts on that channel.
+- **Target channel** — the radio moves to that channel. With a network selected from the scan, it watches only that network; without one, it counts every deauth frame on the channel.
+
+The page shows the indicators live: the phase (scanning, locating, restarting, watching), the channel, the deauth and disassoc counts, the deauth rate per second, the number of monitor restarts, and the time of the last deauth frame.
+
+The module watches one target at a time. It only receives.
 
 ---
 
@@ -165,6 +175,7 @@ The Pineapple has one 2.4 GHz radio. The module listens on the channel of the Pi
 - **IPv6** traffic is not in the HTTP Traffic list.
 - **Recent Sites** does not include names that a device resolves with encrypted DNS.
 - **Start** and **Stop** in WiFi Sessions restart the DNS service. The clients have no DNS for some seconds.
+- The Deauth Monitor moves the radio to the channel of its target. The clients of the Pineapple's own Wi‑Fi reconnect for a few seconds.
 - The lists stay in RAM. A restart of the Pineapple clears them. A firmware update removes the modules.
 
 ## Development

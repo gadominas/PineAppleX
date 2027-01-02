@@ -158,5 +158,37 @@ class ReplayTests(unittest.TestCase):
             self.assertNotIn("\x1b", output.getvalue())
 
 
+class ChannelTests(unittest.TestCase):
+    def test_remote_script_moves_the_radio(self):
+        script = dm.remote_script("phy0", 6)
+        self.assertIn("iw dev wlan0 set channel 6", script)
+        self.assertIn("interface add dmon0", script)
+
+    def test_remote_script_without_a_channel(self):
+        self.assertNotIn("set channel", dm.remote_script("phy0"))
+
+    def test_parser_accepts_a_channel(self):
+        args = dm.build_parser().parse_args(["watch", "--bssid", AP, "--channel", "6"])
+        self.assertEqual(args.channel, 6)
+
+    def test_parser_rejects_a_bad_channel(self):
+        for value in ("0", "15"):
+            with self.assertRaises(SystemExit):
+                with redirect_stderr(io.StringIO()):
+                    dm.build_parser().parse_args(["watch", "--bssid", AP, "--channel", value])
+
+    def test_summary_shows_the_channel(self):
+        detector = dm.Detector([AP])
+        packets = [(0, beacon()), (1, deauth())]
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as folder:
+            log = os.path.join(folder, "log.jsonl")
+            with redirect_stdout(output):
+                dm.run_monitor(iter(packets), detector, log, channel=6)
+        self.assertIn("monitor restarted on channel 6", output.getvalue())
+        self.assertIn("1 deauth", output.getvalue())
+        self.assertIn("on channel 6", output.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

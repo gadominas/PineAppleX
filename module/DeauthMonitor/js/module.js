@@ -8,7 +8,7 @@ registerController("DeauthMonitorController", ['$api', '$scope', '$interval', fu
     $scope.state = null;
     $scope.config = {mode: "scan"};
     $scope.channel = null;
-    $scope.form = {threshold: 10};
+    $scope.form = {threshold: 10, target_mode: "channel", target_ip: "", channel: null};
     $scope.selected = null;     // the access point that the user chose in the wizard
 
     // Show the monitor view while the last state is a watch, even after a stop,
@@ -54,6 +54,34 @@ registerController("DeauthMonitorController", ['$api', '$scope', '$interval', fu
         return "This network has no 802.11w. Set 802.11w to required, or use WPA3, to block forged frames.";
     };
 
+    // ---- indicators ----
+    $scope.phaseLabel = function() {
+        var s = $scope.state;
+        if (!s || !s.phase) return "";
+        if (s.phase === "locating" && s.locate) {
+            return "Locating target — channel " + (s.locate.channel || "?") + " of " + s.locate.total;
+        }
+        if (s.phase === "restarting") return "Restarting monitor";
+        if (s.phase === "failed") return "Failed";
+        if (s.phase === "scanning") return "Scanning";
+        if (s.phase === "watching") return "Watching";
+        return s.phase;
+    };
+    $scope.phaseClass = function() {
+        var s = $scope.state;
+        if (!s) return "label-default";
+        if (s.phase === "watching") return "label-success";
+        if (s.phase === "failed") return "label-danger";
+        if (s.phase === "restarting" || s.phase === "locating") return "label-warning";
+        return "label-info";
+    };
+    $scope.targetLabel = function() {
+        var t = ($scope.state && $scope.state.target) || {};
+        if (t.ip) return "IP " + t.ip + (t.mac ? " (" + t.mac + ")" : "");
+        if (t.bssid) return t.bssid;
+        return "-";
+    };
+
     // ---- data ----
     $scope.refresh = function() {
         if (busy) return;
@@ -90,11 +118,26 @@ registerController("DeauthMonitorController", ['$api', '$scope', '$interval', fu
         $scope.selected = null;
         act(scanConfig(), function() { act({action: "start"}); });
     };
-    $scope.select = function(ap) { $scope.selected = ap; };
+    $scope.select = function(ap) {
+        $scope.selected = ap;
+        if (!$scope.form.channel) $scope.form.channel = ap.channel;
+    };
     $scope.cancelSelect = function() { $scope.selected = null; };
-    $scope.watch = function() {
-        act({action: "setConfig", mode: "watch", bssid: $scope.selected.bssid,
-             threshold: $scope.form.threshold, nonce: Date.now()}, function() { act({action: "start"}); });
+
+    // The wizard's last step. A target IP is resolved by the monitor: it
+    // finds the channel that the IP uses and restarts the capture there.
+    // A target channel moves the radio and watches everything on it, or one
+    // network when the user also selected one.
+    $scope.start = function() {
+        var payload = {action: "setConfig", mode: "watch",
+                       threshold: $scope.form.threshold, nonce: Date.now()};
+        if ($scope.form.target_mode === "ip") {
+            payload.target_ip = $scope.form.target_ip;
+        } else {
+            payload.channel = $scope.form.channel;
+            if ($scope.selected) payload.bssid = $scope.selected.bssid;
+        }
+        act(payload, function() { act({action: "start"}); });
     };
     $scope.changeTarget = function() { $scope.scan(); };
     $scope.stop = function() { act({action: "stop"}); };

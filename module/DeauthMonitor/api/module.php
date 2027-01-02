@@ -99,11 +99,34 @@ class DeauthMonitor extends Module
         $config = array('mode' => $mode, 'threshold' => $threshold, 'nonce' => $nonce);
         if ($mode === 'watch') {
             $bssid = isset($this->request->bssid) ? strtolower((string) $this->request->bssid) : '';
-            if (!preg_match(self::MAC, $bssid)) {
+            if ($bssid !== '' && !preg_match(self::MAC, $bssid)) {
                 $this->error = 'The BSSID is not valid';
                 return;
             }
-            $config['bssid'] = $bssid;
+            if ($bssid !== '') {
+                $config['bssid'] = $bssid;
+            }
+            $channel = isset($this->request->channel) ? (int) $this->request->channel : 0;
+            if ($channel !== 0) {
+                if ($channel < 1 || $channel > 13) {
+                    $this->error = 'The channel must be 1 to 13';
+                    return;
+                }
+                $config['channel'] = $channel;
+            }
+            $ip = isset($this->request->target_ip) ? trim((string) $this->request->target_ip) : '';
+            if ($ip !== '') {
+                if (!preg_match('/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/', $ip, $octets)
+                    || max($octets) > 255) {
+                    $this->error = 'The target IP is not valid';
+                    return;
+                }
+                $config['target_ip'] = $ip;
+            }
+            if (!isset($config['bssid']) && !isset($config['channel']) && !isset($config['target_ip'])) {
+                $this->error = 'Choose a network, a channel, or a target IP';
+                return;
+            }
         }
         @mkdir(self::FOLDER, 0700);
         file_put_contents(self::FOLDER . '/config.json', json_encode($config), LOCK_EX);

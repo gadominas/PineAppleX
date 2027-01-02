@@ -304,11 +304,20 @@ def warn_if_deaf(received):
 
 # ---------------------------------------------------------------- capture
 
-def remote_script(phy):
-    """Add a receive-only interface, capture, and always remove the interface."""
+def remote_script(phy, channel=None):
+    """Add a receive-only interface, capture, and always remove the interface.
+    When a channel is given, the access point moves to it first, and the
+    monitor interface follows the radio."""
+    move = ""
+    if channel:
+        move = ("iw dev wlan0 set channel %d\n"
+                "for i in 1 2 3 4 5 6 7 8 9 10; do\n"
+                "    iw dev wlan0 info 2>/dev/null | grep -q 'channel %d' && break\n"
+                "    sleep 1\n"
+                "done\n" % (channel, channel))
     return f"""
 iw dev {MON_IF} del 2>/dev/null
-iw phy {phy} interface add {MON_IF} type monitor || exit 1
+{move}iw phy {phy} interface add {MON_IF} type monitor || exit 1
 ifconfig {MON_IF} up || {{ iw dev {MON_IF} del; exit 1; }}
 exec 3<&0
 tcpdump -i {MON_IF} -s 512 -U -w - '{CAPTURE_FILTER}' &
@@ -318,6 +327,19 @@ wait $capture
 ifconfig {MON_IF} down
 iw dev {MON_IF} del
 """
+
+
+def radio_channel(host, args):
+    """The channel the radio is on now, read over SSH."""
+    command = ["ssh", "-o", "ConnectTimeout=10", "-o", "HostKeyAlgorithms=+ssh-rsa"]
+    for option in args.ssh_option:
+        command += ["-o", option]
+    command += [args.host, "iw dev wlan0 info 2>/dev/null | sed -n 's/.*channel \\([0-9]*\\).*/\\1/p'"]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+        return int(result.stdout.strip()) if result.stdout.strip().isdigit() else None
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 class LiveCapture:
@@ -330,7 +352,7 @@ class LiveCapture:
             command += ["-o", option]
         # SSH ignores Ctrl-C, so that the remote cleanup can finish.
         self.process = subprocess.Popen(
-            command + [args.host, remote_script(args.phy)],
+            command + [args.host, remote_script(args.phy, getattr(args, "channel", None))],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))
 
@@ -358,13 +380,15 @@ class LiveCapture:
             return 1
 
 
-def run_scan(packets):
+def run_scan(packets, channel=None):
     found, received = {}, 0
     for _, packet in packets:
         frame = parse_frame(packet)
         received += bool(frame and frame.signal is not None)
         if frame and frame.kind == "beacon":
             found[frame.bssid] = frame
+    if channel:
+        print(f"listening on channel {channel}")
     print(f"{'BSSID':<18} {'CH':>3} {'dBm':>5}  {'802.11w':<9} SSID")
     for frame in sorted(found.values(), key=lambda f: -(f.signal or -999)):
         print(f"{frame.bssid:<18} {frame.channel or '?':>3} {frame.signal or '?':>5}  "
@@ -373,9 +397,11 @@ def run_scan(packets):
     warn_if_deaf(received)
 
 
-def run_monitor(packets, detector, log_path):
+def run_monitor(packets, detector, log_path, channel=None):
     counts = {"deauth": 0, "disassoc": 0, "alert": 0}
     received = 0
+    if channel:
+        print(f"monitor restarted on channel {channel}", flush=True)
     # The log contains device addresses: only the owner can read it.
     descriptor = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(descriptor, "a", encoding="utf-8") as log:
@@ -400,8 +426,9 @@ def run_monitor(packets, detector, log_path):
     warn_if_deaf(received)
     for bssid in sorted(detector.bssids - set(detector.access_points)):
         print(f"warning: no beacon from {bssid}. Is it on this channel?", file=sys.stderr)
+    where = f" on channel {channel}" if channel else ""
     print(f"{counts['deauth']} deauth, {counts['disassoc']} disassoc, "
-          f"{counts['alert']} alerts. Log: {log_path}")
+          f"{counts['alert']} alerts{where}. Log: {log_path}")
 
 
 def bssid_type(text):
@@ -414,6 +441,13 @@ def phy_type(text):
     if not re.fullmatch(r"phy\d+", text):
         raise argparse.ArgumentTypeError("use the format phy0")
     return text
+
+
+def channel_type(text):
+    value = int(text)
+    if not 1 <= value <= 14:
+        raise argparse.ArgumentTypeError("use a channel from 1 to 14")
+    return value
 
 
 def positive(kind):
@@ -432,6 +466,9 @@ def build_parser():
     live = argparse.ArgumentParser(add_help=False)
     live.add_argument("--host", default="root@172.16.42.1")
     live.add_argument("--phy", type=phy_type, default="phy0", help="radio (default: phy0)")
+    live.add_argument("--channel", type=channel_type,
+                      help="move the radio to this channel before capturing "
+                           "(default: the channel of the Pineapple's own Wi-Fi)")
     live.add_argument("--ssh-option", action="append", default=[], metavar="NAME=VALUE")
     rules = argparse.ArgumentParser(add_help=False)
     rules.add_argument("--bssid", type=bssid_type, action="append", required=True,
@@ -461,14 +498,15 @@ def main(argv=None):
                 run_monitor(read_pcap(stream), detector, args.log)
             return 0
         capture = LiveCapture(args)
+        channel = radio_channel(args.host, args)
         timer = threading.Timer(args.seconds, capture.stop) if args.seconds else None
         try:
             if timer:
                 timer.start()
             if detector:
-                run_monitor(capture.packets(), detector, args.log)
+                run_monitor(capture.packets(), detector, args.log, channel)
             else:
-                run_scan(capture.packets())
+                run_scan(capture.packets(), channel)
         except KeyboardInterrupt:
             pass
         finally:

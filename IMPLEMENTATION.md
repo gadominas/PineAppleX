@@ -27,7 +27,7 @@ SSH needs the old algorithm: `ssh -o HostKeyAlgorithms=+ssh-rsa root@172.16.42.1
 
 These caused real bugs. Keep them in mind.
 
-- **One radio, one channel.** The driver reports `#channels <= 1`. A monitor interface added to `phy0` always uses the channel of the access point. To watch a different channel, you must move the access point, and its clients lose the connection. A channel change through the monitor interface was not tested.
+- **One radio, one channel.** The driver reports `#channels <= 1`. A monitor interface added to `phy0` always uses the channel of the access point. To watch a different channel, you must move the access point, and its clients lose the connection. The Deauth Monitor now moves the access point itself (`iw dev wlan0 set channel`, with a `uci` + `wifi reload` fallback) and restarts the capture. A channel change with a monitor interface present is not yet tested on the device.
 - **A monitor interface reports no channel.** `iw dev <mon> info` prints no `channel` line. Read the channel from the access point interface (`wlan0`) instead.
 - **BusyBox is small.** No `timeout`, no `xxd`, no `od`. `sleep` takes whole seconds only. `ps w` cuts long command lines. To limit a capture, start it in the background and `kill` it after a `sleep`.
 - **Python 2.7 is light.** No UTF‑8 codec for `str.decode()` / `str.encode()`. Use `codecs.utf_8_decode(data, "replace", True)[0]`. The default encoding is `ascii`, so do not `print` a unicode value with `%r` in an inline script; write JSON instead.
@@ -73,7 +73,7 @@ docs/                 — the product site and the guides
 | WiFi Sessions | Audit | Per-client traffic, session time, signal, last 5 DNS domains | In use |
 | HTTP Traffic | Audit | Live web destinations of all clients, with a "likely a person opened this" estimate | In use |
 | Internet Uplink | Network | Connect the Pineapple to a Wi‑Fi network and share the internet | In use |
-| Deauth Monitor (module) | Audit | Dashboard wizard: scan, choose a network, watch for deauth/disassoc frames | Runs on the device; detection not proven with a real attack |
+| Deauth Monitor (module) | Audit | Dashboard wizard: scan, choose a target (IP or channel), restart the monitor on that channel, watch | Runs on the device; channel move and locating not proven on the device |
 | Deauth Monitor (Mac tool) | — | `deauth_monitor.py`: the same, from the Mac over SSH | Tested with recorded frames only |
 
 ### WiFi Sessions
@@ -98,54 +98,61 @@ docs/                 — the product site and the guides
 
 ---
 
-## 5. Deauth Monitor module — the wizard (recent work)
+## 5. Deauth Monitor module — the wizard and the channel control (recent work)
 
 ### Goal
-Make the setup simple: scan for networks, choose one, watch it. Replace the old "start, then click rows in a table" flow.
+Make the setup simple: scan for networks, choose a target (an IP or a channel), and watch. The monitor restarts on the channel of the target, and the page shows what is happening.
 
-### Design decision — passive, current channel only
-The NANO has one radio and one channel. So:
-- The monitor listens **only on the channel of the Pineapple's own Wi‑Fi**.
-- **No channel hopping** (it would move the access point and drop its clients).
-- **No active scan** (it transmits probe requests, which breaks the "it only receives" rule).
-- The wizard states the channel and explains: to watch another channel, set the Pineapple's Wi‑Fi to that channel, then scan again.
-- It watches **one** network at a time (the old module allowed up to 20).
+### Design decision — one radio, the module moves it
+The NANO has one radio and one channel. The monitor interface follows the channel of the access point (`wlan0`). So the module moves the radio itself:
+
+- **Target BSSID** — watch one access point. The radio stays on its channel unless the access point is on another one.
+- **Target channel** — `iw dev wlan0 set channel N` (fallback: `uci set wireless.radio0.channel` + `wifi reload`), then the capture restarts. With a BSSID from the scan it watches that network; without one it counts every deauth frame on the channel (`bssids = None`).
+- **Target IP** — resolve the IP to a MAC in `/proc/net/arp` and `/tmp/dhcp.leases`. If the MAC is a station of `wlan0`, the client is already on the current channel. If not, the module **locates** it: it hops channels 1–13, listens 1.5 s per channel for frames that name the MAC, and restarts on the channel where it was heard.
+- A channel move drops the clients of the Pineapple's own Wi‑Fi for a few seconds. The dashboard runs over USB, so the page stays.
+- The monitor still **only receives**. No active scan, no forged frames.
 
 ### Data flow
 ```
-phy0 -> dmon1 (monitor, current channel) -> tcpdump (radiotap) -> monitor.py -> /tmp/deauthmon/state.json -> page
+phy0 -> dmon1 (monitor, follows wlan0) -> tcpdump (radiotap) -> monitor.py -> /tmp/deauthmon/state.json -> page
+config.json (PHP) -> monitor.py Session -> Radio.set_channel / Capture restart
 ```
 
 ### `scripts/monitor.py` (Python 2.7)
-- Adds a monitor interface `dmon1` on `phy0`, runs `tcpdump` with a management-frame filter (beacon, deauth, disassoc), parses radiotap + 802.11.
-- `configure(config)` reads `config.json` each second. Returns `True` if the mode, target, or `nonce` changed. A new watch target clears the counts.
-  - Config fields: `mode` ("scan" or "watch"), `bssid` (watch target), `threshold` (1..1000), `nonce` (a value that forces a re-read).
-  - `mode == "watch"` needs a `bssid`, else it falls back to `scan`.
-- **scan mode:** `bssids` is empty, so only beacons are collected into the access-point list. No alerts.
-- **watch mode:** watches one BSSID. Counts deauth/disassoc. An alert fires at `threshold` frames in a 10 s window, with a 30 s cooldown per BSSID.
-- Reads the current channel from `wlan0` (`current_channel("wlan0")`), reports it as `state.channel`.
-- Counts and logs retry frames and protected (802.11w) frames, but does not use them for alerts. A retry repeats one frame, and a protected frame cannot be forged.
-- State fields: `mode`, `target`, `channel`, `scanning`, `counts`, `aps`, `events`, `alerts`, `received`, `error`.
+- `Monitor` — the analysis: parse, count, alert, rate, state. `configure(config)` returns `True` when the mode, target, channel, or target IP changed; a new watch target clears the counts.
+  - Config fields: `mode` ("scan" or "watch"), `bssid`, `channel` (1–13), `target_ip`, `threshold` (1..1000), `nonce`.
+- `Radio` — `channel()`, `set_channel()` (iw, then uci fallback, waits for the radio to settle), `station(mac)`.
+- `Capture` — the monitor interface and tcpdump, with `start()` / `stop()` / `packets(timeout)` so a channel change can restart it.
+- `Session` — the orchestrator. A config change sets a **phase**; the next tick runs it, so the restarting phase reaches the state file:
+  - `plan()` — resolve the target, decide the wanted channel, set the phase.
+  - `do_restart()` — stop the capture, move the radio, restart the capture, count a restart.
+  - `do_locate_step()` — one channel of the survey per tick, with progress in the state.
+  - Phases: `idle`, `scanning`, `watching`, `locating`, `restarting`, `failed`.
+- State fields: `phase`, `channel`, `wanted_channel`, `restarts`, `target` (ip, mac, bssid), `locate` (channel, tried, total), `rate` (frames per second over 10 s), `last_deauth_age`, plus the old `mode`, `target`, `counts`, `aps`, `events`, `alerts`, `received`, `error`.
 
 ### `api/module.php` (PHP)
 - Actions: `getStatus`, `start`, `stop`, `setConfig`, `clear`, `getLog`.
-- `setConfig` validates: `threshold` 1..1000; for watch, a valid BSSID. Writes `config.json`.
+- `setConfig` validates: `threshold` 1..1000; for watch, an optional BSSID, a `channel` 1..13, and a `target_ip`; at least one of the three. Writes `config.json`.
 - `start` launches the daemon with `start-stop-daemon` and clears the old state.
 - `pid()` confirms the PID file's process is the monitor script.
 
 ### `js/module.js` + `module.html` (AngularJS)
 - The page shows the **wizard** when the last state is not a watch, and the **monitor view** when it is (even after Stop, so the results and the log stay).
-- `scan()` writes the scan config first, then calls `start` (a no-op if it runs, a relaunch if it stopped).
-- `watch()` writes the watch config with the chosen BSSID, then `start`.
-- Shows `state.error` when the daemon stops with an error.
+- The wizard: (1) scan and select a network (optional), (2) target IP or target channel, (3) threshold and start.
+- The monitor view shows the indicators: the phase badge (scanning / locating with the channel progress / restarting / watching), the channel, the deauth and disassoc counts, the deauth rate, the restart count, the target, and the last deauth age.
+
+### Mac tool
+- `deauth_monitor.py` gained `--channel N` for `scan` and `watch`: the remote script moves the radio before it adds the monitor interface, and the program reports the channel it listens on.
 
 ### What is proven
-- The wizard works end to end on the device (scan, select, watch, stop), no JS errors.
+- The wizard and the channel control have offline tests (fake radio and capture): 83 tests pass.
+- The earlier wizard (scan, select, watch) worked end to end on the device.
 - Capture runs next to an active uplink with no disruption.
-- 61 offline tests pass.
 
 ### What is not proven
-- Alerting against a **real** deauth attack on the device. The alert logic has offline tests, and the capture path works live, but no forged frames were transmitted (by rule).
+- `iw dev wlan0 set channel` with a monitor interface present, on the real device. The uci fallback covers a driver that refuses.
+- Locating a target IP by listening, on the real device.
+- Alerting against a **real** deauth attack. The alert logic has offline tests, and the capture path works live, but no forged frames were transmitted (by rule).
 
 ---
 
@@ -156,7 +163,7 @@ phy0 -> dmon1 (monitor, current channel) -> tcpdump (radiotap) -> monitor.py -> 
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest
 ```
 Files: `test_sessions.py`, `test_http.py`, `test_uplink.py`, `test_menu.py`, `test_module.py`, `test_deauth_monitor.py`.
-Current count: **61 tests, all pass**.
+Current count: **83 tests, all pass**.
 
 ### Deploy a module
 ```

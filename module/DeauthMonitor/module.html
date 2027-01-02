@@ -7,13 +7,13 @@
         <div class="panel panel-default">
             <div class="panel-heading"><h3 class="panel-title">Deauth Monitor &mdash; Setup</h3></div>
             <div class="panel-body">
-                <p>This module listens for deauthentication and disassociation frames against one network. It only receives. It never transmits.</p>
+                <p>This module listens for deauthentication and disassociation frames. It only receives. It never transmits.</p>
 
                 <!-- Step 1 -->
-                <h4><span class="badge">1</span> Listen for networks</h4>
+                <h4><span class="badge">1</span> Choose a network <small class="text-muted">(optional)</small></h4>
                 <p class="text-muted">
                     The Pineapple has one 2.4 GHz radio. It listens on channel {{ state.channel || channel || '?' }}, the channel of its own Wi&#8209;Fi.
-                    Networks on other channels do not show here. To watch another channel, set the Pineapple's Wi&#8209;Fi to that channel, then scan again.
+                    Networks on other channels do not show here.
                 </p>
                 <p>
                     <button class="btn btn-primary" ng-disabled="working" ng-click="scan()">
@@ -26,10 +26,7 @@
                     </span>
                 </p>
 
-                <!-- Step 2 -->
                 <div ng-show="running && state.aps.length">
-                    <hr>
-                    <h4><span class="badge">2</span> Choose the network to watch</h4>
                     <div class="table-responsive">
                         <table class="table table-hover">
                             <thead><tr><th>SSID</th><th>BSSID</th><th>Channel</th><th>Signal</th><th>802.11w</th><th>Seen</th><th></th></tr></thead>
@@ -50,11 +47,51 @@
                     </div>
                 </div>
 
+                <!-- Step 2 -->
+                <div ng-show="running">
+                    <hr>
+                    <h4><span class="badge">2</span> Choose the target</h4>
+                    <p class="text-muted">
+                        The monitor restarts on the channel of the target. A target IP is looked up in the ARP and DHCP
+                        tables; when the device is not on the Pineapple's own Wi&#8209;Fi, the module listens on every
+                        channel to find it. A target channel moves the radio and watches everything on it.
+                    </p>
+                    <div class="form-inline">
+                        <label class="radio-inline">
+                            <input type="radio" name="target_mode" value="channel" ng-model="form.target_mode"> Target channel
+                        </label>
+                        <label class="radio-inline">
+                            <input type="radio" name="target_mode" value="ip" ng-model="form.target_mode"> Target IP
+                        </label>
+                    </div>
+                    <div class="form-inline" style="margin-top: 10px" ng-show="form.target_mode === 'channel'">
+                        <div class="input-group">
+                            <span class="input-group-addon">Channel</span>
+                            <select class="form-control" ng-model="form.channel"
+                                    ng-options="c as (c + (c === 1 ? ' (2.4 GHz)' : '')) for c in [1,2,3,4,5,6,7,8,9,10,11,12,13]">
+                            </select>
+                        </div>
+                        <span class="text-muted" ng-show="selected">&nbsp;Selected network: {{ selected.ssid || '(hidden)' }} on channel {{ selected.channel }}</span>
+                    </div>
+                    <div class="form-inline" style="margin-top: 10px" ng-show="form.target_mode === 'ip'">
+                        <div class="input-group">
+                            <span class="input-group-addon">Target IP</span>
+                            <input type="text" class="form-control" style="width: 160px" placeholder="172.16.42.77"
+                                   ng-model="form.target_ip" ng-pattern="/^(\d{1,3}\.){3}\d{1,3}$/">
+                        </div>
+                        <span class="text-muted">&nbsp;The device must be connected to the Pineapple, or near it</span>
+                    </div>
+                </div>
+
                 <!-- Step 3 -->
-                <div ng-show="selected">
+                <div ng-show="running && (form.target_mode === 'ip' ? form.target_ip : form.channel)">
                     <hr>
                     <h4><span class="badge">3</span> Start the monitor</h4>
-                    <p>Watch <strong>{{ selected.ssid || '(hidden network)' }}</strong> ({{ selected.bssid }}) on channel <strong>{{ selected.channel }}</strong>.</p>
+                    <p>
+                        Watch <strong ng-show="form.target_mode === 'ip'">IP {{ form.target_ip }}</strong>
+                        <strong ng-show="form.target_mode === 'channel'">channel {{ form.channel }}</strong>
+                        <span ng-show="form.target_mode === 'channel' && selected">, network <strong>{{ selected.ssid || '(hidden)' }}</strong> ({{ selected.bssid }})</span>.
+                    </p>
                     <div class="form-inline">
                         <div class="input-group">
                             <span class="input-group-addon">Alert after</span>
@@ -62,8 +99,7 @@
                             <span class="input-group-addon">frames in 10 s</span>
                         </div>
                         &nbsp;
-                        <button class="btn btn-success" ng-disabled="working" ng-click="watch()">Start watching</button>
-                        <button class="btn btn-default" ng-disabled="working" ng-click="cancelSelect()">Choose another</button>
+                        <button class="btn btn-success" ng-disabled="working" ng-click="start()">Start watching</button>
                     </div>
                 </div>
             </div>
@@ -78,33 +114,51 @@
     <div ng-if="watching()">
         <div class="panel panel-default">
             <div class="panel-heading">
-                <h3 class="panel-title">Watching {{ targetName() }} on channel {{ state.channel }}
+                <h3 class="panel-title">
+                    <span class="label" ng-class="phaseClass()">{{ phaseLabel() }}</span>
+                    &nbsp;{{ targetName() }}
                     <span class="label" ng-class="running ? 'label-success' : 'label-default'">{{ running ? 'Running' : 'Stopped' }}</span>
                 </h3>
             </div>
             <div class="panel-body">
                 <div class="row text-center">
-                    <div class="col-xs-6 col-md-3"><h2>{{ state.counts.alert || 0 }}</h2>ALERTS</div>
-                    <div class="col-xs-6 col-md-3"><h2>{{ state.counts.deauth || 0 }}</h2>DEAUTH FRAMES</div>
-                    <div class="col-xs-6 col-md-3"><h2>{{ state.counts.disassoc || 0 }}</h2>DISASSOC FRAMES</div>
-                    <div class="col-xs-6 col-md-3"><h2>{{ state.channel || '-' }}</h2>CHANNEL (2.4 GHz)</div>
+                    <div class="col-xs-4 col-md-2"><h2>{{ state.channel || '-' }}</h2>CHANNEL</div>
+                    <div class="col-xs-4 col-md-2"><h2>{{ state.counts.deauth || 0 }}</h2>DEAUTH FRAMES</div>
+                    <div class="col-xs-4 col-md-2"><h2>{{ state.rate || 0 }}</h2>DEAUTH / SEC</div>
+                    <div class="col-xs-4 col-md-2"><h2>{{ state.counts.disassoc || 0 }}</h2>DISASSOC FRAMES</div>
+                    <div class="col-xs-4 col-md-2"><h2>{{ state.counts.alert || 0 }}</h2>ALERTS</div>
+                    <div class="col-xs-4 col-md-2"><h2>{{ state.restarts || 0 }}</h2>MONITOR RESTARTS</div>
                 </div>
                 <hr>
+                <p class="text-muted">
+                    Target: <strong>{{ targetLabel() }}</strong>
+                    <span ng-show="state.wanted_channel"> &middot; wanted channel: {{ state.wanted_channel }}</span>
+                    <span ng-show="state.last_deauth_age !== null"> &middot; last deauth: {{ state.last_deauth_age }} s ago</span>
+                    <span ng-show="state.seconds"> &middot; running {{ state.seconds }} s</span>
+                    <span ng-show="state.locate && state.phase === 'locating'">
+                        &middot; listening for the target on channel {{ state.locate.channel }} of {{ state.locate.total }}
+                    </span>
+                </p>
                 <div class="form-inline">
                     <button class="btn btn-danger" ng-show="running" ng-disabled="working" ng-click="stop()">Stop</button>
                     <button class="btn btn-default" ng-disabled="working" ng-click="changeTarget()">New scan</button>
                     <button class="btn btn-default" ng-disabled="working" ng-click="clear()">Clear counts</button>
                     <button class="btn btn-default" ng-click="download()">Download log</button>
-                    <span class="text-muted">&nbsp;Target: {{ state.target }}</span>
                 </div>
             </div>
         </div>
 
+        <div class="alert alert-warning" ng-show="running && state.phase === 'restarting'">
+            The monitor is restarting on channel {{ state.wanted_channel || state.channel }}&hellip; The Pineapple's own Wi&#8209;Fi moves with it, and its clients reconnect.
+        </div>
+        <div class="alert alert-warning" ng-show="running && state.phase === 'locating'">
+            Looking for the target on channel {{ state.locate.channel }} of {{ state.locate.total }}&hellip;
+        </div>
         <div class="alert alert-warning" ng-show="running && state.seconds > 20 && !state.received">
             No frames are received from the air. The channel is quiet, or the radio does not receive.
         </div>
-        <div class="alert alert-warning" ng-show="running && state.seconds > 30 && state.received && !heard()">
-            {{ state.target }} was not heard in the last 30 seconds. Make sure that it is near and that it uses channel {{ state.channel }}.
+        <div class="alert alert-warning" ng-show="running && state.phase === 'watching' && state.seconds > 30 && state.received && state.target.bssid && !heard()">
+            {{ state.target.bssid }} was not heard in the last 30 seconds. Make sure that it is near and that it uses channel {{ state.channel }}.
         </div>
 
         <div class="alert alert-danger" ng-repeat="alert in state.alerts">

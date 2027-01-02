@@ -1,7 +1,9 @@
 """Offline tests for the module. The frames exist only in memory."""
 import importlib.util
 import json
+import os
 import pathlib
+import tempfile
 import unittest
 
 from test_deauth_monitor import AP, CLIENT, OTHER, beacon, deauth, pcap
@@ -83,6 +85,254 @@ class ModuleTests(unittest.TestCase):
         self.assertEqual(state["mode"], "watch")
         self.assertEqual(state["target"], AP)
         self.assertFalse(state["scanning"])          # watch mode is not scanning
+
+
+class FakeRadio(object):
+    def __init__(self, channel=11):
+        self.value, self.channels, self.stations, self.fail = channel, [], set(), False
+
+    def channel(self):
+        return self.value
+
+    def set_channel(self, channel):
+        self.channels.append(channel)
+        if not self.fail:
+            self.value = channel
+        return not self.fail
+
+    def station(self, address):
+        return address in self.stations
+
+
+class FakeCapture(object):
+    def __init__(self):
+        self.process, self.by_channel, self.radio = None, {}, None
+        self.starts, self.stops = 0, 0
+
+    def start(self):
+        self.process, self.starts = object(), self.starts + 1
+        return True
+
+    def stop(self):
+        self.process, self.stops = None, self.stops + 1
+
+    def packets(self, timeout):
+        """The packets the fake radio hears on its current channel."""
+        if self.process is None or self.radio is None:
+            return []
+        return self.by_channel.get(self.radio.channel(), [])
+
+
+class SessionTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.config = os.path.join(self.folder, "config.json")
+        self.old_config, self.old_listen = monitor.CONFIG, monitor.LISTEN_SECONDS
+        monitor.CONFIG, monitor.LISTEN_SECONDS = self.config, 0.001
+        self.resolve = monitor.resolve_target
+        self.resolved = None
+
+    def tearDown(self):
+        monitor.CONFIG, monitor.LISTEN_SECONDS = self.old_config, self.old_listen
+        monitor.resolve_target = self.resolve
+
+    def session(self, channel=11):
+        self.radio, self.capture = FakeRadio(channel), FakeCapture()
+        self.capture.radio = self.radio
+        return monitor.Session(monitor.Monitor(), self.radio, self.capture)
+
+    def write_config(self, **fields):
+        fields.setdefault("nonce", 1)
+        with open(self.config, "w") as target:
+            target.write(json.dumps(fields))
+
+    def tick(self, session, now=1.0):
+        return session.tick(now)
+
+    def test_watch_a_bssid_restarts_on_the_current_channel(self):
+        self.write_config(mode="watch", bssid=AP)
+        session = self.session()
+        self.tick(session)
+        self.assertEqual(session.phase, "restarting")      # the plan is ready
+        self.tick(session)
+        self.assertEqual(session.phase, "watching")
+        self.assertEqual(session.restarts, 1)
+        self.assertEqual(self.capture.starts, 1)
+        self.assertEqual(self.radio.channels, [])          # no channel change
+
+    def test_watch_a_channel_moves_the_radio(self):
+        self.write_config(mode="watch", channel=6)
+        session = self.session(channel=11)
+        self.tick(session)
+        self.assertEqual(session.phase, "restarting")      # the plan is ready
+        self.tick(session)
+        self.assertEqual(session.phase, "watching")
+        self.assertEqual(self.radio.channels, [6])
+        self.assertEqual(self.radio.channel(), 6)
+        self.assertEqual(session.restarts, 1)
+
+    def test_watch_a_channel_that_is_already_current(self):
+        self.write_config(mode="watch", channel=11)
+        session = self.session(channel=11)
+        self.tick(session)
+        self.tick(session)
+        self.assertEqual(session.phase, "watching")
+        self.assertEqual(self.radio.channels, [])
+        self.assertEqual(session.restarts, 1)
+
+    def test_a_channel_outside_the_range_is_ignored(self):
+        self.write_config(mode="watch", channel=99)
+        session = self.session()
+        self.tick(session)
+        self.assertIsNone(session.monitor.wanted_channel)
+
+    def test_target_ip_of_a_station_of_the_pineapple(self):
+        monitor.resolve_target = lambda ip: CLIENT
+        self.write_config(mode="watch", target_ip="172.16.42.77")
+        session = self.session(channel=11)
+        self.radio.stations = set([CLIENT])
+        self.tick(session)
+        self.tick(session)
+        self.assertEqual(session.phase, "watching")
+        self.assertEqual(session.target, {"ip": "172.16.42.77", "mac": CLIENT, "bssid": None})
+        self.assertEqual(self.radio.channels, [])
+
+    def radio_stations(self, *addresses):
+        self.radio.stations = set(addresses)
+
+    def test_target_ip_is_located_on_another_channel(self):
+        monitor.resolve_target = lambda ip: CLIENT
+        self.write_config(mode="watch", target_ip="172.16.42.77")
+        session = self.session(channel=11)
+        self.radio.stations = set()
+        self.tick(session)
+        self.assertEqual(session.phase, "locating")
+        self.assertEqual(session.locate["total"], 13)
+        # The target is heard on channel 6, the sixth channel of the survey.
+        self.capture.by_channel = {6: [deauth(src=CLIENT)]}
+        for index in range(6):
+            self.tick(session, now=1.0 + index)
+        self.assertEqual(session.phase, "restarting")
+        self.assertEqual(session.wanted, 6)
+        self.tick(session, now=20.0)
+        self.assertEqual(session.phase, "watching")
+        self.assertEqual(self.radio.channel(), 6)
+
+    def test_locating_gives_up_after_all_channels(self):
+        monitor.resolve_target = lambda ip: CLIENT
+        self.write_config(mode="watch", target_ip="172.16.42.77")
+        session = self.session(channel=11)
+        self.radio.stations = set()
+        self.tick(session)
+        for index in range(13):
+            self.tick(session, now=1.0 + index)
+        self.assertEqual(session.phase, "failed")
+        self.assertIn("not heard", session.error)
+
+    def test_target_ip_without_an_entry_fails(self):
+        monitor.resolve_target = lambda ip: None
+        self.write_config(mode="watch", target_ip="10.9.8.7")
+        session = self.session()
+        self.tick(session)
+        self.assertEqual(session.phase, "failed")
+        self.assertIn("no ARP or DHCP entry", session.error)
+
+    def test_scan_mode_starts_the_capture(self):
+        self.write_config(mode="scan")
+        session = self.session()
+        self.tick(session)
+        self.tick(session)
+        self.assertEqual(session.phase, "scanning")
+        self.assertEqual(self.capture.starts, 1)
+
+    def test_a_radio_that_does_not_move_reports_an_error(self):
+        self.write_config(mode="watch", channel=6)
+        session = self.session(channel=11)
+        self.radio.fail = True
+        self.tick(session)
+        self.tick(session)
+        self.assertEqual(session.phase, "watching")
+        self.assertIn("did not move to channel 6", session.error)
+
+    def test_state_carries_the_indicators(self):
+        self.write_config(mode="watch", channel=6)
+        session = self.session(channel=11)
+        self.tick(session)
+        self.tick(session)
+        state = json.loads(json.dumps(session.state(5.0)))
+        self.assertEqual(state["phase"], "watching")
+        self.assertEqual(state["channel"], 6)
+        self.assertEqual(state["wanted_channel"], 6)
+        self.assertEqual(state["restarts"], 1)
+        self.assertEqual(state["target"], {"ip": None, "mac": None, "bssid": None})
+        self.assertIsNone(state["locate"])
+
+
+class RadioTests(unittest.TestCase):
+    """The real Radio, with the system commands replaced."""
+
+    def setUp(self):
+        self.commands, self.channel = [], 11
+        self.iw_works, self.wifi_channel = True, 11
+        self.old_run, self.old_output = monitor.run, monitor.output
+        self.old_settle, self.old_sleep = monitor.SETTLE_SECONDS, monitor.time.sleep
+        monitor.SETTLE_SECONDS, monitor.time.sleep = 1, lambda seconds: None
+        monitor.run = self.fake_run
+        monitor.output = lambda command: "channel %d (2462 MHz)" % self.channel
+
+    def tearDown(self):
+        monitor.run, monitor.output = self.old_run, self.old_output
+        monitor.SETTLE_SECONDS, monitor.time.sleep = self.old_settle, self.old_sleep
+
+    def fake_run(self, command):
+        """Every command is one list, as subprocess.call needs."""
+        self.assertIsInstance(command, list)
+        self.commands.append(command)
+        if command[:4] == ["iw", "dev", "wlan0", "set"] and self.iw_works:
+            self.channel = int(command[-1])
+        if command[0] == "wifi":
+            self.channel = self.wifi_channel
+        return 0
+
+    def test_iw_moves_the_radio(self):
+        self.assertTrue(monitor.Radio().set_channel(6))
+        self.assertEqual(self.channel, 6)
+        self.assertNotIn("uci", [command[0] for command in self.commands])
+
+    def test_the_uci_fallback_runs_when_iw_does_not_move_the_radio(self):
+        self.iw_works, self.wifi_channel = False, 6
+        self.assertTrue(monitor.Radio().set_channel(6))
+        self.assertEqual(
+            [command for command in self.commands if command[0] in ("uci", "wifi")],
+            [["uci", "set", "wireless.radio0.channel=6"],
+             ["uci", "commit", "wireless"], ["wifi", "reload"]])
+
+    def test_a_radio_that_does_not_move_returns_false(self):
+        self.iw_works, self.wifi_channel = False, 11
+        self.assertFalse(monitor.Radio().set_channel(6))
+
+
+class ResolveTests(unittest.TestCase):
+    def test_arp_and_lease_lines(self):
+        arp = ["IP address  HW type  Flags  HW address  Mask  Device",
+               "172.16.42.77  0x1  0x2  aa:bb:cc:dd:ee:ff  0.0.0.0  br-lan"]
+        leases = ["1234567890  02:00:00:00:00:02  172.16.42.77  phone  *"]
+        self.assertEqual(monitor.mac_for_ip(arp, "172.16.42.77"), "aa:bb:cc:dd:ee:ff")
+        self.assertEqual(monitor.mac_for_ip(leases, "172.16.42.77"), "02:00:00:00:00:02")
+        self.assertIsNone(monitor.mac_for_ip(arp + leases, "172.16.42.99"))
+
+    def test_a_bad_ip_is_rejected(self):
+        self.assertIsNone(monitor.resolve_target("not an ip"))
+
+    def test_rate_and_last_deauth(self):
+        m = monitor.Monitor()
+        m.configure({"mode": "watch", "bssid": AP})
+        for index in range(5):
+            m.process(100 + index, monitor.parse(deauth()))
+        state = m.state(108)
+        self.assertEqual(state["rate"], 0.5)               # 5 frames in a 10 s window
+        self.assertEqual(state["last_deauth_age"], 4)
+        self.assertEqual(m.state(200)["rate"], 0)          # the window has passed
 
 
 if __name__ == "__main__":
