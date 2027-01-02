@@ -50,6 +50,15 @@ def mac(data):
     return ":".join("%02x" % b for b in bytearray(data))
 
 
+def unhex(address):
+    """The bytes of a MAC address, on Python 2.7 and Python 3."""
+    address = address.replace(":", "")
+    try:
+        return address.decode("hex")
+    except AttributeError:
+        return bytes.fromhex(address)
+
+
 def pmf_state(body):
     try:
         offset = 6
@@ -153,9 +162,7 @@ def deauth_frame(dst, src, bssid, reason=7, seq=0):
     The driver injects it on the air and adds the radiotap header itself."""
     return (struct.pack("<BB", 0xC0, 0x00) +         # type: management, subtype: deauth
             b"\xff\xff" +                             # duration
-            bytes.fromhex(dst.replace(":", "")) +
-            bytes.fromhex(src.replace(":", "")) +
-            bytes.fromhex(bssid.replace(":", "")) +
+            unhex(dst) + unhex(src) + unhex(bssid) +
             struct.pack("<H", seq & 0xFFFF) +         # sequence number
             struct.pack("<H", reason))                # reason code
 
