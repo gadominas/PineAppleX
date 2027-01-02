@@ -168,7 +168,7 @@ dmon1 (monitor) <- Injector (raw AF_PACKET socket) <- Session.send_attack
 ### What is not proven
 - Locating a target IP by listening, on the real device. The survey works per hop, but each hop needs the slow uci fallback (see below), so a full survey takes minutes.
 - Alerting against a **real** deauth attack. The alert logic has offline tests, and the capture path works live, but no forged frames were transmitted yet.
-- The attack on the real device: the injector socket, the burst, and the page's attacking indicators.
+- The attack's **effect on a real client**: the frames are injected and counted, but no client was connected to the attacked AP, so no deauth was received back.
 
 ### Device validation (2027-01-02, NANO, firmware 2.7.0)
 
@@ -179,6 +179,14 @@ Proven on the device:
 - Target IP with no ARP entry: the monitor fails with the right message, and the page shows it.
 - The wizard and the indicator strip render on the dashboard.
 
+### Device validation of the attack (2027-01-02, NANO, firmware 2.7.0)
+
+Proven on the device:
+- **Burst attack** (burst 50, rate 20): `restarting` → `attacking` → `watching`, `sent` counts to 50, the injector closes, and the state carries the attack (dst, src, bssid).
+- **Sustained attack** (burst 0, rate 10): `attacking` with `sent` climbing at about 10–20 frames per second.
+- **Attack BSSID resolution**: the strongest beacon on the channel (the uplink AP `c8:3a:35:02:47:c0`), and the config BSSID when one is given.
+- A clean restart to scan mode after the attack.
+
 Device facts that the code must respect:
 - **`iw dev wlan0 set channel N` fails with EBUSY** when a second access-point vif exists (`wlan0-1`, the renamed first AP). The **uci fallback** (`uci set wireless.radio0.channel` + `wifi reload`) is the path that works. `iw dev dmon1 set channel N` on the monitor interface also fails with EBUSY.
 - **The uplink holds the radio.** While the Internet Uplink is connected, the radio sits on the uplink's channel and a move is pulled back. Suspend the uplink to test a channel move.
@@ -186,10 +194,13 @@ Device facts that the code must respect:
 - The locate survey needs the uci fallback per hop: about 18 s per hop (6 s settle + `wifi reload` + 6 s settle), so 13 hops take minutes.
 - The ARP entry of the uplink IP disappears when the uplink is suspended, so a target-IP lookup fails until it reconnects.
 - BusyBox `ps w` is unreliable here; check `/proc/<pid>` instead.
+- **Python 2.7 has no `bytes.fromhex`**, and Python 3 has no `str.decode("hex")`. `unhex()` tries both, and strips the colons before decoding, because Python 2.7's hex codec rejects the colons.
+- **The uci fallback can leave the radio on the old channel** when the wanted channel equals the current one (the uplink's 40 MHz channel 9): `iw dev wlan0 info` then still reports the old channel, and the monitor reports "the radio did not move". The attack still runs on the current channel.
 
-Two bugs the validation found (both fixed):
+Bugs the validation found (all fixed):
 - `Radio.set_channel` called `run("uci", "set", …)` while `run()` takes one list argument → TypeError in the uci fallback.
 - `main()`'s finally called `session.state(uptime(), session.error)` while `state()` takes one argument → TypeError on every exit, so the last state was never written.
+- `deauth_frame` used `bytes.fromhex` (Python 3 only) → the attack failed on the device with "type object 'str' has no attribute 'fromhex'". The first fix used `str.decode("hex")` (Python 2 only) → "Odd-length string" (the colons). `unhex()` fixes both.
 
 ---
 
@@ -237,7 +248,7 @@ The branch is the `category` field in each `module.info`.
 
 ## 8. Pending and not done
 
-- **Active deauth sessions**: built (attack mode, see section 5). Not yet proven on the real device — the injector, the burst, and the page's attacking indicators need a live test.
+- **Active deauth sessions**: built and proven on the device (burst, sustained, BSSID resolution). The **effect on a real client** is not proven: no client was connected to the attacked AP.
 - Deauth alerting is not proven with a real attack.
 - The locate survey is slow (uci fallback per hop). A faster channel move would help.
 - The product site needs GitHub **Settings → Pages → branch `main`, folder `/docs`** to go online.
