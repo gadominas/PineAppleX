@@ -585,7 +585,7 @@ def main():
         session.error = str(problem)
     finally:
         session.capture.stop()
-        write_state(session.state(uptime(), session.error))
+        write_state(session.state(uptime()))
 
 
 if __name__ == "__main__":

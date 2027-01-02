@@ -312,6 +312,34 @@ class RadioTests(unittest.TestCase):
         self.assertFalse(monitor.Radio().set_channel(6))
 
 
+class ExitTests(unittest.TestCase):
+    """The daemon must write a last state, with the error, when it stops."""
+
+    def setUp(self):
+        self.written = []
+        self.folder = tempfile.mkdtemp()
+        self.old = {name: getattr(monitor, name) for name in
+                    ("write_state", "Radio", "Capture", "FOLDER", "uptime")}
+        monitor.write_state = self.written.append
+        monitor.Radio, monitor.Capture = FakeRadio, FakeCapture
+        monitor.FOLDER, monitor.uptime = self.folder, lambda: 1.0
+
+    def tearDown(self):
+        for name, value in self.old.items():
+            setattr(monitor, name, value)
+
+    def test_a_capture_that_dies_reaches_the_state_file(self):
+        def tick(self, now):
+            raise RuntimeError("the capture stopped")
+        old_tick, monitor.Session.tick = monitor.Session.tick, tick
+        try:
+            monitor.main()
+        finally:
+            monitor.Session.tick = old_tick
+        self.assertTrue(self.written, "the daemon wrote no last state")
+        self.assertEqual(self.written[-1]["error"], "the capture stopped")
+
+
 class ResolveTests(unittest.TestCase):
     def test_arp_and_lease_lines(self):
         arp = ["IP address  HW type  Flags  HW address  Mask  Device",

@@ -145,7 +145,7 @@ config.json (PHP) -> monitor.py Session -> Radio.set_channel / Capture restart
 - `deauth_monitor.py` gained `--channel N` for `scan` and `watch`: the remote script moves the radio before it adds the monitor interface, and the program reports the channel it listens on.
 
 ### What is proven
-- The wizard and the channel control have offline tests (fake radio and capture): 83 tests pass.
+- The wizard and the channel control have offline tests (fake radio and capture): 84 tests pass.
 - The earlier wizard (scan, select, watch) worked end to end on the device.
 - Capture runs next to an active uplink with no disruption.
 
@@ -163,7 +163,7 @@ config.json (PHP) -> monitor.py Session -> Radio.set_channel / Capture restart
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest
 ```
 Files: `test_sessions.py`, `test_http.py`, `test_uplink.py`, `test_menu.py`, `test_module.py`, `test_deauth_monitor.py`.
-Current count: **83 tests, all pass**.
+Current count: **84 tests, all pass**.
 
 ### Deploy a module
 ```
