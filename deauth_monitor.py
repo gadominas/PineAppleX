@@ -6,6 +6,7 @@ reads the frames through SSH, and does the analysis. It never transmits
 802.11 frames.
 
   scan                       list the access points on the current channel
+  clients                    list the stations on the air, to pick a target
   watch --bssid AA:BB:..     log deauthentication frames for your access points
   replay FILE --bssid ...    do the same analysis on a saved pcap file
 """
@@ -26,8 +27,13 @@ from datetime import datetime, timezone
 BROADCAST = "ff:ff:ff:ff:ff:ff"
 DLT_RADIOTAP = 127
 MON_IF = "dmon0"
-CAPTURE_FILTER = ("type mgt subtype deauth or type mgt subtype disassoc "
-                  "or type mgt subtype beacon")
+SCAN_FILTER = "type mgt subtype beacon"
+WATCH_FILTER = ("type mgt subtype deauth or type mgt subtype disassoc "
+                "or type mgt subtype beacon")
+CLIENTS_FILTER = ("type mgt subtype deauth or type mgt subtype disassoc "
+                  "or type mgt subtype beacon or type mgt subtype probe-req "
+                  "or type mgt subtype assoc-req or type mgt subtype reassoc-req "
+                  "or type mgt subtype authentication or type data")
 
 REASONS = {
     1: "unspecified", 2: "previous authentication not valid",
@@ -57,7 +63,8 @@ GENERAL_MITIGATION = ("Connect critical devices by cable. Use the signal level "
 
 @dataclass
 class Frame:
-    kind: str                  # deauth, disassoc or beacon
+    kind: str                  # deauth, disassoc, beacon, probe, assoc,
+                               # reassoc, auth, or data
     dst: str
     src: str                   # can be forged: this is only a claim
     bssid: str
@@ -68,6 +75,10 @@ class Frame:
     reason: int | None = None
     ssid: str | None = None
     pmf: str = "unknown"
+
+
+MGMT_KINDS = {12: "deauth", 10: "disassoc", 8: "beacon", 4: "probe",
+              0: "assoc", 2: "reassoc", 11: "auth"}
 
 
 def read_pcap(stream):
@@ -148,6 +159,13 @@ def mac(data):
     return ":".join(f"{byte:02x}" for byte in data)
 
 
+def is_group(address):
+    """True for a multicast or broadcast address: the least significant bit
+    of the first octet is set. A station address is never a group address,
+    so the client list skips them."""
+    return int(address[:2], 16) & 1 == 1
+
+
 def parse_rsn_pmf(body):
     """Return the 802.11w state from the body of an RSN element."""
     try:
@@ -162,6 +180,19 @@ def parse_rsn_pmf(body):
     return "capable" if capabilities & 0x80 else "none"
 
 
+def ssid_tag(body, offset):
+    """Read the SSID tag at the offset, or None when it is not there."""
+    while offset + 2 <= len(body):
+        tag, size = body[offset], body[offset + 1]
+        value = body[offset + 2:offset + 2 + size]
+        if len(value) < size:
+            return None
+        if tag == 0:
+            return value.decode("utf-8", "replace") if value.strip(b"\0") else ""
+        offset += 2 + size
+    return None
+
+
 def parse_frame(packet):
     """Return a Frame, or None if the packet is not useful."""
     try:
@@ -171,35 +202,49 @@ def parse_frame(packet):
     if flags & 0x40:                                 # bad checksum
         return None
     data = packet[length:-4] if flags & 0x10 else packet[length:]
-    if len(data) < 24 or data[0] & 0x0F:             # management frames only
+    if len(data) < 24:
         return None
-    kind = {12: "deauth", 10: "disassoc", 8: "beacon"}.get(data[0] >> 4)
-    # A real BSSID is not zero and is not a group address. Ignore damaged frames.
-    if kind is None or not any(data[16:22]) or data[16] & 0x01:
+    frame_type = data[0] & 0x0C
+    if frame_type == 0x00:
+        kind = MGMT_KINDS.get(data[0] >> 4)
+    elif frame_type == 0x08:
+        kind = "data"
+    else:
+        kind = None
+    if kind is None:
         return None
+    # A real BSSID is not zero and is not a group address. A probe request
+    # names no access point, so it keeps the broadcast address.
+    if kind in ("beacon", "deauth", "disassoc"):
+        if not any(data[16:22]) or data[16] & 0x01:
+            return None
     frame = Frame(kind, mac(data[4:10]), mac(data[10:16]), mac(data[16:22]),
                   signal_dbm, channel, bool(data[1] & 0x08), bool(data[1] & 0x40))
     body = data[28 if data[1] & 0x80 else 24:]       # skip the HT control field
-    if kind != "beacon":
+    if kind in ("deauth", "disassoc"):
         if not frame.protected and len(body) >= 2:
             frame.reason = struct.unpack_from("<H", body)[0]
         return frame
-    if len(body) < 12:
-        return None
-    frame.pmf = "none"
-    offset = 12
-    while offset + 2 <= len(body):
-        tag, size = body[offset], body[offset + 1]
-        value = body[offset + 2:offset + 2 + size]
-        if len(value) < size:
-            break
-        if tag == 0:
-            frame.ssid = value.decode("utf-8", "replace") if value.strip(b"\0") else ""
-        elif tag == 3 and size == 1:
-            frame.channel = value[0]
-        elif tag == 48:
-            frame.pmf = parse_rsn_pmf(value)
-        offset += 2 + size
+    if kind == "beacon":
+        if len(body) < 12:
+            return None
+        frame.pmf = "none"
+        offset = 12
+        while offset + 2 <= len(body):
+            tag, size = body[offset], body[offset + 1]
+            value = body[offset + 2:offset + 2 + size]
+            if len(value) < size:
+                break
+            if tag == 0:
+                frame.ssid = value.decode("utf-8", "replace") if value.strip(b"\0") else ""
+            elif tag == 3 and size == 1:
+                frame.channel = value[0]
+            elif tag == 48:
+                frame.pmf = parse_rsn_pmf(value)
+            offset += 2 + size
+        return frame
+    if kind in ("probe", "assoc", "reassoc"):
+        frame.ssid = ssid_tag(body, 0 if kind == "probe" else 4)
     return frame
 
 
@@ -227,6 +272,8 @@ class Detector:
         if frame.kind == "beacon":
             self.access_points[frame.bssid] = frame
             return []
+        if frame.kind not in ("deauth", "disassoc"):
+            return []                               # the client frames are not events
         beacon = self.access_points.get(frame.bssid)
         ssid = beacon.ssid if beacon else None
         client = frame.dst if frame.src == frame.bssid else frame.src
@@ -274,6 +321,64 @@ def iso(timestamp):
     return datetime.fromtimestamp(timestamp, timezone.utc).isoformat(timespec="milliseconds")
 
 
+class ClientTracker:
+    """The stations that the capture hears. A probe request names a client
+    that is not yet associated; a data frame names one that is on the air.
+    The addresses can be forged, so this is a list of who is on the air, not
+    a list of who is really there."""
+
+    def __init__(self):
+        self.clients = {}
+        self.aps = {}
+
+    def process(self, now, frame):
+        kind = frame.kind
+        if kind == "beacon":
+            self.aps[frame.bssid] = frame
+            return
+        if kind == "probe":
+            self.track(now, frame.src, None, frame.ssid, "probe", frame.signal)
+            return
+        if kind in ("assoc", "reassoc"):
+            self.track(now, frame.src, frame.bssid, frame.ssid, kind,
+                       frame.signal, associated=True)
+            return
+        if kind == "auth":
+            self.track(now, frame.src, frame.bssid, None, "auth", frame.signal)
+            return
+        if kind == "data":
+            client = self.data_client(frame)
+            if client:
+                self.track(now, client, frame.bssid, None, "data",
+                           frame.signal, associated=True)
+
+    def data_client(self, frame):
+        """The station of a data frame: the address that is not the access
+        point. The beacon table tells the access points apart."""
+        dst, src = frame.dst, frame.src
+        if src in self.aps:
+            return None if dst in self.aps else dst
+        if dst in self.aps:
+            return None if src in self.aps else src
+        return None
+
+    def track(self, now, address, bssid, ssid, kind, signal, associated=False):
+        if not address or address == BROADCAST or is_group(address):
+            return
+        entry = self.clients.get(address)
+        if entry is None:
+            entry = {"mac": address, "first_seen": now, "frames": 0}
+            self.clients[address] = entry
+        entry.update(last_seen=now, frames=entry["frames"] + 1,
+                     signal=signal, kind=kind)
+        if bssid:
+            entry["bssid"] = bssid
+        if ssid:
+            entry["ssid"] = ssid
+        if associated:
+            entry["associated"] = True
+
+
 def printable(text):
     """Remove control characters: an SSID is data from an unknown transmitter."""
     return "".join(c if c.isprintable() else "?" for c in text)
@@ -304,7 +409,14 @@ def warn_if_deaf(received):
 
 # ---------------------------------------------------------------- capture
 
-def remote_script(phy, channel=None):
+def filter_for(command):
+    """The capture filter of a command. A scan needs only the beacons, and a
+    watch only the deauth frames; the data frames of the clients command are
+    heavy, so they stay out of the other two."""
+    return {"scan": SCAN_FILTER, "clients": CLIENTS_FILTER}.get(command, WATCH_FILTER)
+
+
+def remote_script(phy, channel=None, capture_filter=CLIENTS_FILTER):
     """Add a receive-only interface, capture, and always remove the interface.
     When a channel is given, the access point moves to it first, and the
     monitor interface follows the radio."""
@@ -320,7 +432,7 @@ iw dev {MON_IF} del 2>/dev/null
 {move}iw phy {phy} interface add {MON_IF} type monitor || exit 1
 ifconfig {MON_IF} up || {{ iw dev {MON_IF} del; exit 1; }}
 exec 3<&0
-tcpdump -i {MON_IF} -s 512 -U -w - '{CAPTURE_FILTER}' &
+tcpdump -i {MON_IF} -s 512 -U -w - '{capture_filter}' &
 capture=$!
 ( cat <&3; kill $capture ) >/dev/null 2>&1 &
 wait $capture
@@ -352,7 +464,9 @@ class LiveCapture:
             command += ["-o", option]
         # SSH ignores Ctrl-C, so that the remote cleanup can finish.
         self.process = subprocess.Popen(
-            command + [args.host, remote_script(args.phy, getattr(args, "channel", None))],
+            command + [args.host,
+                       remote_script(args.phy, getattr(args, "channel", None),
+                                     filter_for(args.command))],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))
 
@@ -394,6 +508,30 @@ def run_scan(packets, channel=None):
         print(f"{frame.bssid:<18} {frame.channel or '?':>3} {frame.signal or '?':>5}  "
               f"{frame.pmf:<9} {printable(frame.ssid or '<hidden>')}")
     print(f"{len(found)} access points")
+    warn_if_deaf(received)
+
+
+def run_clients(packets, channel=None):
+    """List the stations that the capture hears, the newest first. Pick one
+    of them as the target of the dashboard module's attack."""
+    tracker, received = ClientTracker(), 0
+    for now, packet in packets:
+        frame = parse_frame(packet)
+        received += bool(frame and frame.signal is not None)
+        if frame:
+            tracker.process(now, frame)
+    if channel:
+        print(f"listening on channel {channel}")
+    newest = max((entry["last_seen"] for entry in tracker.clients.values()),
+                 default=0)
+    print(f"{'MAC':<18} {'AP':<18} {'SSID':<16} {'KIND':<7} "
+          f"{'FRAMES':>6} {'LAST SEEN':>9} {'dBm':>5}")
+    for entry in sorted(tracker.clients.values(), key=lambda c: -c["last_seen"]):
+        signal = entry["signal"] if entry["signal"] is not None else "?"
+        print(f"{entry['mac']:<18} {entry.get('bssid') or '-':<18} "
+              f"{printable(entry.get('ssid') or '-'):<16} {entry['kind']:<7} "
+              f"{entry['frames']:>6} {newest - entry['last_seen']:>7.0f}s {signal:>5}")
+    print(f"{len(tracker.clients)} clients, {len(tracker.aps)} access points")
     warn_if_deaf(received)
 
 
@@ -480,6 +618,8 @@ def build_parser():
     rules.add_argument("--log", default="deauth-log.jsonl")
     scan = commands.add_parser("scan", parents=[live])
     scan.add_argument("--seconds", type=positive(float), default=10.0)
+    clients = commands.add_parser("clients", parents=[live])
+    clients.add_argument("--seconds", type=positive(float), default=10.0)
     watch = commands.add_parser("watch", parents=[live, rules])
     watch.add_argument("--seconds", type=positive(float), help="stop after this time")
     replay = commands.add_parser("replay", parents=[rules])
@@ -490,7 +630,7 @@ def build_parser():
 def main(argv=None):
     args = build_parser().parse_args(argv)
     detector = None
-    if args.command != "scan":
+    if args.command not in ("scan", "clients"):
         detector = Detector(args.bssid, args.threshold, args.window)
     try:
         if args.command == "replay":
@@ -505,6 +645,8 @@ def main(argv=None):
                 timer.start()
             if detector:
                 run_monitor(capture.packets(), detector, args.log, channel)
+            elif args.command == "clients":
+                run_clients(capture.packets(), channel)
             else:
                 run_scan(capture.packets(), channel)
         except KeyboardInterrupt:

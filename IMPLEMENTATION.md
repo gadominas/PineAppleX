@@ -73,8 +73,8 @@ docs/                 — the product site and the guides
 | WiFi Sessions | Audit | Per-client traffic, session time, signal, last 5 DNS domains | In use |
 | HTTP Traffic | Audit | Live web destinations of all clients, with a "likely a person opened this" estimate | In use |
 | Internet Uplink | Network | Connect the Pineapple to a Wi‑Fi network and share the internet | In use |
-| Deauth Monitor (module) | Audit | Dashboard wizard: scan, choose a target (IP or channel), restart the monitor on that channel, watch | Runs on the device; channel move and locating not proven on the device |
-| Deauth Monitor (Mac tool) | — | `deauth_monitor.py`: the same, from the Mac over SSH | Tested with recorded frames only |
+| Deauth Monitor (module) | Audit | Dashboard wizard: scan, choose a target (IP, MAC, or channel), restart the monitor on that channel, watch; client list with a Target button; attack mode | Runs on the device; channel move and locating not proven on the device |
+| Deauth Monitor (Mac tool) | — | `deauth_monitor.py`: the same, from the Mac over SSH, plus `clients` | Tested with recorded frames only |
 
 ### WiFi Sessions
 - Reads the Wi‑Fi driver counters (not the traffic content).
@@ -124,6 +124,17 @@ The module can transmit. The wizard's step 3 has an **Attack mode** switch: the 
 - **Config** — `mode: "attack"`, `target_mac`, `burst`, `rate`, `reason`. The PHP validates them; the rate is stored as `send_rate` because `rate()` is a method.
 - **Page** — the wizard has a MAC radio and the attack options; the monitor view has a FRAMES SENT tile, the attacking alert, and the attack info line.
 
+### The client list — monitor the clients of a network
+
+The wizard can target a network, an IP, or a channel, but it cannot show *which stations* are on the target access point. The client list fills that gap: the monitor hears the probe requests, the association requests, and the data frames, and keeps the stations in a list. The page shows it in the wizard and in the monitor view, with a **Target** button that restarts the monitor on the chosen client.
+
+- **Filter** — `capture_filter(bssid)` builds the tcpdump filter. The management part adds `probe-req`, `assoc-req`, `reassoc-req`, and `authentication` to the old three. The data part is `type data`, or, when the BSSID is known, `type data and (wlan addr1 <bssid> or wlan addr2 <bssid>)`, so a busy channel does not flood the monitor. The `wlan addr` primitives are endian independent; `wlan[x:y]` with a 6-byte size does not compile (the BPF load size must be 1, 2, or 4).
+- **Parser** — `parse()` knows the probe, association, reassociation, authentication, and data frames. A probe request names no access point, so the BSSID check (not zero, not a group address) applies only to beacons, deauths, and disassoc frames. The probe and association frames carry the SSID the client is looking for.
+- **Tracking** — `Monitor.track_client()` keeps at most `CLIENT_LIMIT` (100) stations, drops them after `CLIENT_MAX_AGE` (300 s) of silence, and the state lists the 50 newest. A data frame or an association request marks the client *associated*; a probe request does not. The client frames cause no alerts and no log records; they only fill the list.
+- **Data frames without a BSSID** — in channel mode the beacon table tells the access points apart from the stations; a data frame between two access points is skipped.
+- **The page** — the wizard lists the clients heard during the scan with a **Target** button (it fills the target MAC). The monitor view lists the clients with a **Target** button that sets the config (target MAC, the BSSID of the client) and restarts.
+- **Mac tool** — `deauth_monitor.py clients` lists the stations the same way, from a live capture. `Detector.process` ignores the client frames, so `watch` still logs only deauth and disassoc. Each command has its own capture filter: `scan` only the beacons, `watch` only the deauth frames, and `clients` the full set, so the data frames stay out of the SSH pipe of the other two.
+
 ### Data flow
 ```
 phy0 -> dmon1 (monitor, follows wlan0) -> tcpdump (radiotap) -> monitor.py -> /tmp/deauthmon/state.json -> page
@@ -132,10 +143,10 @@ dmon1 (monitor) <- Injector (raw AF_PACKET socket) <- Session.send_attack
 ```
 
 ### `scripts/monitor.py` (Python 2.7)
-- `Monitor` — the analysis: parse, count, alert, rate, state. `configure(config)` returns `True` when the mode, target, channel, or target IP changed; a new watch target clears the counts.
+- `Monitor` — the analysis: parse, count, alert, rate, state, and the client list. `configure(config)` returns `True` when the mode, target, channel, or target IP changed; a new watch target clears the counts and the clients.
   - Config fields: `mode` ("scan", "watch", or "attack"), `bssid`, `channel` (1–13), `target_ip`, `target_mac`, `burst`, `rate`, `reason`, `threshold` (1..1000), `nonce`.
 - `Radio` — `channel()`, `set_channel()` (iw, then uci fallback, waits for the radio to settle), `station(mac)`, `bssid()` (the Pineapple's own AP address).
-- `Capture` — the monitor interface and tcpdump, with `start()` / `stop()` / `packets(timeout)` so a channel change can restart it.
+- `Capture` — the monitor interface and tcpdump, with `start()` / `stop()` / `packets(timeout)` so a channel change can restart it. `Session.start_capture()` sets the filter of the current target before every start.
 - `Injector` — a raw `AF_PACKET` socket on the monitor interface; `send(frame)` puts one 802.11 frame on the air.
 - `Session` — the orchestrator. A config change sets a **phase**; the next tick runs it, so the restarting phase reaches the state file:
   - `plan()` — resolve the target, decide the wanted channel, set the phase.
@@ -143,7 +154,7 @@ dmon1 (monitor) <- Injector (raw AF_PACKET socket) <- Session.send_attack
   - `do_locate_step()` — one channel of the survey per tick, with progress in the state.
   - `start_attack()` / `send_attack()` / `stop_attack()` / `find_access_point()` — the attack.
   - Phases: `idle`, `scanning`, `watching`, `attacking`, `locating`, `restarting`, `failed`.
-- State fields: `phase`, `channel`, `wanted_channel`, `restarts`, `target` (ip, mac, bssid), `locate` (channel, tried, total), `rate` (frames per second over 10 s), `last_deauth_age`, `sent`, `attack` (dst, src, bssid, started), `target_mac`, `burst`, `send_rate`, `reason`, plus the old `mode`, `target`, `counts`, `aps`, `events`, `alerts`, `received`, `error`.
+- State fields: `phase`, `channel`, `wanted_channel`, `restarts`, `target` (ip, mac, bssid), `locate` (channel, tried, total), `rate` (frames per second over 10 s), `last_deauth_age`, `sent`, `attack` (dst, src, bssid, started), `target_mac`, `burst`, `send_rate`, `reason`, `clients` (mac, bssid, ssid, kind, signal, frames, age, associated), plus the old `mode`, `target`, `counts`, `aps`, `events`, `alerts`, `received`, `error`.
 
 ### `api/module.php` (PHP)
 - Actions: `getStatus`, `start`, `stop`, `setConfig`, `clear`, `getLog`.
@@ -162,6 +173,7 @@ dmon1 (monitor) <- Injector (raw AF_PACKET socket) <- Session.send_attack
 ### What is proven
 - The wizard and the channel control have offline tests (fake radio and capture): 84 tests pass.
 - The attack has offline tests too: the frame layout and its round trip through the parser, the attack config and its clamping, and the session orchestration (rate, burst, locate, station, no-AP failure) with a fake injector: 96 tests pass.
+- The client list has offline tests: the parser for the probe, association, authentication, and data frames, the tracking (both directions, the BSSID filter, the scan mode, the limits, the expiry), the filter builder, and the session that sets the filter: 130 tests pass. The BPF filter was checked against a recorded pcap with `tcpdump -r` on the Mac.
 - The earlier wizard (scan, select, watch) worked end to end on the device.
 - Capture runs next to an active uplink with no disruption.
 
@@ -169,6 +181,7 @@ dmon1 (monitor) <- Injector (raw AF_PACKET socket) <- Session.send_attack
 - Locating a target IP by listening, on the real device. The survey works per hop, but each hop needs the slow uci fallback (see below), so a full survey takes minutes.
 - Alerting against a **real** deauth attack. The alert logic has offline tests, and the capture path works live, but no forged frames were transmitted yet.
 - The attack's **effect on a real client**: the frames are injected and counted, but no client was connected to the attacked AP, so no deauth was received back.
+- The **Target** button of the page and the attack of a picked client, end to end on the device.
 
 ### Device validation (2027-01-02, NANO, firmware 2.7.0)
 
@@ -202,6 +215,19 @@ Bugs the validation found (all fixed):
 - `main()`'s finally called `session.state(uptime(), session.error)` while `state()` takes one argument → TypeError on every exit, so the last state was never written.
 - `deauth_frame` used `bytes.fromhex` (Python 3 only) → the attack failed on the device with "type object 'str' has no attribute 'fromhex'". The first fix used `str.decode("hex")` (Python 2 only) → "Odd-length string" (the colons). `unhex()` fixes both.
 
+### Device validation of the client list (2027-01-02, NANO, firmware 2.7.0)
+
+Proven on the device:
+- Python 2.7 compile of the new monitor.py.
+- The tcpdump filter with `wlan addr1` / `wlan addr2` compiles and runs on the tcpdump 4.9.3 of firmware 2.7.0.
+- Scan mode: 3 access points and 4 clients in 15 s, and the NANO keeps up (646 frames).
+- Watch mode on the strongest BSSID: the running daemon takes the config change, restarts, and the client list fills with 5 stations of that network, all marked associated. The `wlan addr` filter narrows the data frames to the target.
+
+Device facts:
+- The first scan run listed two multicast group addresses (`01:00:5e:…`) as clients. A station address never has the group bit, so `is_group()` skips them.
+- A data frame between two access points is skipped in scan mode: the beacon table tells the access points apart from the stations.
+- In scan mode the BSSID set is empty, so the data frames of a scan go through the beacon table, not the BSSID filter.
+
 ---
 
 ## 6. Build, deploy, and test
@@ -211,7 +237,7 @@ Bugs the validation found (all fixed):
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest
 ```
 Files: `test_sessions.py`, `test_http.py`, `test_uplink.py`, `test_menu.py`, `test_module.py`, `test_deauth_monitor.py`.
-Current count: **96 tests, all pass**.
+Current count: **130 tests, all pass**.
 
 ### Deploy a module
 ```
@@ -249,6 +275,7 @@ The branch is the `category` field in each `module.info`.
 ## 8. Pending and not done
 
 - **Active deauth sessions**: built and proven on the device (burst, sustained, BSSID resolution). The **effect on a real client** is not proven: no client was connected to the attacked AP.
+- **The client list**: built and proven on the device (scan and watch, the filter, the tracking). The **Target** button of the page and the attack of a picked client are not proven end to end on the device.
 - Deauth alerting is not proven with a real attack.
 - The locate survey is slow (uci fallback per hop). A faster channel move would help.
 - The product site needs GitHub **Settings → Pages → branch `main`, folder `/docs`** to go online.

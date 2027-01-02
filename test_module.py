@@ -7,7 +7,8 @@ import struct
 import tempfile
 import unittest
 
-from test_deauth_monitor import AP, CLIENT, OTHER, beacon, deauth, pcap, raw, radiotap
+from test_deauth_monitor import (AP, CLIENT, OTHER, assoc_req, auth, beacon,
+                                 data_frame, deauth, pcap, probe_req, raw, radiotap)
 
 PATH = pathlib.Path(__file__).parent / "module/DeauthMonitor/scripts/monitor.py"
 spec = importlib.util.spec_from_file_location("monitor", PATH)
@@ -86,6 +87,122 @@ class ModuleTests(unittest.TestCase):
         self.assertEqual(state["mode"], "watch")
         self.assertEqual(state["target"], AP)
         self.assertFalse(state["scanning"])          # watch mode is not scanning
+
+
+class ClientTrackingTests(unittest.TestCase):
+    """The client list: the stations the monitor hears on the air."""
+
+    def setUp(self):
+        self.monitor = monitor.Monitor()
+        self.monitor.configure({"mode": "watch", "bssid": AP, "threshold": 10})
+
+    def feed(self, now, packet):
+        return self.monitor.process(now, monitor.parse(packet))
+
+    def test_probe_request_names_a_client(self):
+        self.feed(0, probe_req(client=CLIENT, ssid=b"lab", signal=-50))
+        state = json.loads(json.dumps(self.monitor.state(1)))
+        client = state["clients"][0]
+        self.assertEqual((client["mac"], client["ssid"], client["kind"], client["signal"]),
+                         (CLIENT, "lab", "probe", -50))
+        self.assertNotIn("bssid", client)             # a probe names no access point
+        self.assertEqual(client["age"], 1)
+
+    def test_data_frame_marks_the_client_associated(self):
+        self.feed(0, beacon())
+        self.feed(1, data_frame(dst=AP, src=CLIENT))
+        self.feed(2, data_frame(dst=CLIENT, src=AP))
+        state = json.loads(json.dumps(self.monitor.state(3)))
+        client = state["clients"][0]
+        self.assertTrue(client["associated"])
+        self.assertEqual((client["frames"], client["bssid"]), (2, AP))
+
+    def test_assoc_request(self):
+        self.feed(0, assoc_req(client=CLIENT, bssid=AP, ssid=b"lab"))
+        client = self.monitor.state(1)["clients"][0]
+        self.assertEqual((client["mac"], client["bssid"], client["associated"]),
+                         (CLIENT, AP, True))
+
+    def test_auth_request(self):
+        self.feed(0, auth(client=CLIENT, bssid=AP))
+        client = self.monitor.state(1)["clients"][0]
+        self.assertEqual((client["mac"], client["kind"]), (CLIENT, "auth"))
+
+    def test_client_frames_cause_no_alerts(self):
+        for index in range(30):
+            self.feed(index / 10, probe_req())
+            self.feed(index / 10, data_frame())
+        state = self.monitor.state(5)
+        self.assertEqual(state["counts"], {"deauth": 0, "disassoc": 0, "alert": 0})
+        self.assertEqual(state["clients"][0]["frames"], 60)
+
+    def test_data_of_another_network_is_ignored(self):
+        self.feed(0, beacon())
+        self.feed(0, data_frame(dst=OTHER, src=OTHER, bssid=OTHER))
+        self.assertEqual(self.monitor.state(1)["clients"], [])
+
+    def test_scan_mode_tracks_clients_of_known_aps(self):
+        scanner = monitor.Monitor()
+        scanner.configure({"mode": "scan", "nonce": 1})
+        scanner.process(0, monitor.parse(beacon()))
+        scanner.process(1, monitor.parse(data_frame(dst=AP, src=CLIENT)))
+        state = scanner.state(2)
+        self.assertEqual(state["clients"][0]["mac"], CLIENT)
+        self.assertEqual(state["clients"][0]["bssid"], AP)
+
+    def test_scan_mode_skips_data_of_unknown_aps(self):
+        scanner = monitor.Monitor()
+        scanner.configure({"mode": "scan", "nonce": 1})
+        scanner.process(0, monitor.parse(data_frame(dst=OTHER, src=OTHER, bssid=OTHER)))
+        self.assertEqual(scanner.state(1)["clients"], [])
+
+    def test_multicast_groups_are_not_clients(self):
+        self.feed(0, beacon())
+        self.feed(1, data_frame(dst="01:00:5e:7f:ff:fa", src=AP))
+        self.feed(2, data_frame(dst=AP, src="01:00:5e:7f:ff:fb"))
+        self.assertEqual(self.monitor.state(3)["clients"], [])
+
+    def test_old_clients_are_removed(self):
+        self.feed(0, probe_req())
+        self.assertEqual(self.monitor.state(400)["clients"], [])
+
+    def test_a_new_target_clears_the_clients(self):
+        self.feed(0, probe_req())
+        self.monitor.configure({"mode": "watch", "bssid": AP, "nonce": 2})
+        self.assertEqual(self.monitor.clients, {})
+
+    def test_the_client_limit_keeps_the_newest(self):
+        for index in range(monitor.CLIENT_LIMIT + 10):
+            self.feed(index, probe_req(client="02:00:00:00:00:%02x" % index))
+        self.assertEqual(len(self.monitor.clients), monitor.CLIENT_LIMIT)
+        self.assertEqual(self.monitor.clients["02:00:00:00:00:%02x" % (monitor.CLIENT_LIMIT + 9)]["frames"], 1)
+
+    def test_state_lists_at_most_the_state_limit(self):
+        for index in range(monitor.CLIENT_STATE_LIMIT + 10):
+            self.feed(index, probe_req(client="02:00:00:00:00:%02x" % index))
+        self.assertEqual(len(self.monitor.state(60)["clients"]), monitor.CLIENT_STATE_LIMIT)
+
+    def test_truncated_client_frames_do_not_crash(self):
+        for packet in (probe_req(), assoc_req(), auth(), data_frame()):
+            for size in range(len(packet)):
+                monitor.parse(packet[:size])
+
+    def test_control_frame_is_ignored(self):
+        packet = radiotap() + bytes([0xD4, 0, 0, 0]) + raw(CLIENT) * 3 + b"\0\0"
+        self.assertIsNone(monitor.parse(packet))
+
+
+class CaptureFilterTests(unittest.TestCase):
+    def test_without_a_bssid_every_data_frame_is_captured(self):
+        expression = monitor.capture_filter()
+        self.assertTrue(expression.endswith("or type data"))
+        self.assertIn("type mgt subtype probe-req", expression)
+
+    def test_with_a_bssid_the_data_frames_narrow_to_the_network(self):
+        expression = monitor.capture_filter(AP)
+        self.assertIn("type data and (wlan addr1 %s or wlan addr2 %s)" % (AP, AP),
+                      expression)
+        self.assertIn("type mgt subtype beacon", expression)
 
 
 class AttackConfigTests(unittest.TestCase):
@@ -327,6 +444,18 @@ class SessionTests(unittest.TestCase):
         self.tick(session)
         self.assertEqual(session.phase, "scanning")
         self.assertEqual(self.capture.starts, 1)
+
+    def test_the_capture_filter_follows_the_target(self):
+        self.write_config(mode="watch", bssid=AP)
+        session = self.session()
+        self.tick(session)
+        self.tick(session)
+        self.assertIn("wlan addr1 %s" % AP, self.capture.filter)
+        self.write_config(mode="watch", channel=6)
+        session = self.session()
+        self.tick(session)
+        self.tick(session)
+        self.assertTrue(self.capture.filter.endswith("or type data"))
 
     def test_a_radio_that_does_not_move_reports_an_error(self):
         self.write_config(mode="watch", channel=6)

@@ -17,8 +17,8 @@ The pictures show sample data.
 | **WiFi Sessions** | Shows the traffic, session time, signal, and last 5 domains of each client. | In use on a NANO |
 | **HTTP Traffic** | Shows the web requests of the clients, and marks the pages that a person probably opened. | In use on a NANO |
 | **Internet Uplink** | Connects the Pineapple to a Wi‑Fi network and shares the internet connection. | In use on a NANO |
-| **Deauth Monitor** (Mac program) | Logs deauthentication frames. It only receives. | Tested with recorded frames. Not tested with a real attack |
-| **Deauth Monitor** (module) | A dashboard wizard: scan, choose a target (IP, MAC, or channel), restart the monitor on that channel, watch — or send a burst of deauth frames at the target. | Runs on a NANO. Detection not proven with a real attack |
+| **Deauth Monitor** (Mac program) | Logs deauthentication frames, and lists the clients on the air. It only receives. | Tested with recorded frames. Not tested with a real attack |
+| **Deauth Monitor** (module) | A dashboard wizard: scan, choose a target (IP, MAC, or channel), restart the monitor on that channel, watch — or send a burst of deauth frames at the target. Lists the clients it hears, and lets you pick one as the target. | Runs on a NANO. Detection not proven with a real attack |
 
 ## Supported devices
 
@@ -139,10 +139,13 @@ Connects the Pineapple to a 2.4 GHz Wi‑Fi network and shares that internet wit
 
 ```
 python3 deauth_monitor.py scan
+python3 deauth_monitor.py clients
 python3 deauth_monitor.py watch --bssid aa:bb:cc:dd:ee:ff
 python3 deauth_monitor.py watch --bssid aa:bb:cc:dd:ee:ff --channel 6
 python3 deauth_monitor.py replay capture.pcap --bssid aa:bb:cc:dd:ee:ff
 ```
+
+`clients` lists the stations on the air — the probe requests, the association requests, and the data frames it hears — with the last time and the frame count of each. Use it to find the MAC of a client before you target it.
 
 `--channel` moves the Pineapple's radio to that channel before the capture starts, and the program reports the channel it listens on.
 
@@ -152,7 +155,7 @@ Read the [guide of the deauthentication monitor](docs/deauth-monitor.md) for the
 
 A dashboard version with a setup wizard. Install it with `./install_module.sh DeauthMonitor`.
 
-1. Push **Scan**. The module lists the networks that it hears. Select one, or skip it.
+1. Push **Scan**. The module lists the networks that it hears. Select one, or skip it. It also lists the **clients** it hears; push **Target** next to one to pick it as the target MAC.
 2. Choose the target: a **target IP**, a **target MAC**, or a **target channel**.
 3. Push **Start watching** — or turn on **Attack mode** and push **Start attack**.
 
@@ -165,6 +168,8 @@ The Pineapple has one 2.4 GHz radio, so the module moves the radio to the channe
 **Attack mode** sends deauthentication frames at the target while the monitor keeps watching. You choose the **burst** (how many frames, 0 to keep sending), the **rate** (1–500 frames per second), and the **reason code**. The access point comes from the selected network, from the located target, or from the strongest beacon on the channel. A burst ends at its frame count and the monitor keeps watching.
 
 The page shows the indicators live: the phase (scanning, locating, restarting, watching, attacking), the channel, the deauth and disassoc counts, the deauth rate per second, the number of monitor restarts, the frames sent, and the time of the last deauth frame.
+
+The monitor view lists the **clients on the air** — the stations the monitor hears in probe requests, association requests, and data frames — with a **Target** button. Push it to restart the monitor on that client; with the attack options on, it sends frames at it. A MAC address can be forged, so the list is who is on the air, not a proof of who is associated.
 
 The module watches one target at a time.
 

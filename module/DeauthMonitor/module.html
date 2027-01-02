@@ -48,6 +48,28 @@
                     </div>
                 </div>
 
+                <div ng-show="running && state.clients.length">
+                    <h5>Clients heard <small class="text-muted">&mdash; push Target to pick one as the target MAC</small></h5>
+                    <div class="table-responsive">
+                        <table class="table table-hover table-condensed">
+                            <thead><tr><th>MAC</th><th>Probing for</th><th>Network</th><th>Last seen</th><th>Frames</th><th>Signal</th><th></th></tr></thead>
+                            <tbody>
+                                <tr ng-repeat="c in state.clients track by c.mac"
+                                    ng-class="{warning: form.target_mac === c.mac}">
+                                    <td>{{ c.mac }}</td>
+                                    <td>{{ c.ssid || '-' }}</td>
+                                    <td>{{ c.bssid || '-' }}</td>
+                                    <td>{{ c.age }} s ago</td>
+                                    <td>{{ c.frames }}</td>
+                                    <td>{{ c.signal === null ? '-' : c.signal + ' dBm' }}</td>
+                                    <td><button class="btn btn-xs" ng-class="form.target_mac === c.mac ? 'btn-warning' : 'btn-default'"
+                                                ng-click="pickTarget(c)">Target</button></td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
                 <!-- Step 2 -->
                 <div ng-show="running">
                     <hr>
@@ -217,6 +239,32 @@
             {{ alert.frames }} frames in 10 s. Affected: {{ targets(alert) }}.
             Signal: {{ alert.signal_min }} to {{ alert.signal_max }} dBm (beacon: {{ alert.beacon_signal }} dBm).<br>
             {{ mitigation(alert) }}
+        </div>
+
+        <div class="panel panel-default">
+            <div class="panel-heading"><h3 class="panel-title">Clients on the air</h3></div>
+            <div class="table-responsive">
+                <table class="table table-hover">
+                    <thead><tr><th>MAC</th><th>Network</th><th>SSID</th><th>Last seen</th><th>Frames</th><th>Signal</th><th></th></tr></thead>
+                    <tbody>
+                        <tr ng-repeat="c in state.clients track by c.mac"
+                            ng-class="{warning: state.target_mac === c.mac}">
+                            <td>{{ c.mac }}</td>
+                            <td>{{ c.bssid || '-' }}</td>
+                            <td>{{ c.ssid || '-' }}</td>
+                            <td>{{ c.age }} s ago</td>
+                            <td>{{ c.frames }}</td>
+                            <td>{{ c.signal === null ? '-' : c.signal + ' dBm' }}</td>
+                            <td><button class="btn btn-xs" ng-class="state.target_mac === c.mac ? 'btn-warning' : 'btn-default'"
+                                        ng-disabled="working" ng-click="targetClient(c)">Target</button></td>
+                        </tr>
+                        <tr ng-hide="state.clients.length"><td colspan="7" class="text-center"><em>No clients heard yet</em></td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <div class="panel-footer"><small>Stations the monitor hears: probe requests, association requests, and data frames.
+                The addresses can be forged, so this is who is on the air, not a proof of who is associated.
+                Push Target to restart the monitor on that client.</small></div>
         </div>
 
         <div class="panel panel-default">

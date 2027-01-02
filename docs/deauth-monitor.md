@@ -22,9 +22,12 @@ The program needs Python 3.10 or later. It has no other dependencies.
 
 ```
 python3 deauth_monitor.py scan
+python3 deauth_monitor.py clients
 python3 deauth_monitor.py watch --bssid aa:bb:cc:dd:ee:ff
 python3 deauth_monitor.py replay capture.pcap --bssid aa:bb:cc:dd:ee:ff
 ```
+
+`clients` lists the stations on the air: the probe requests, the association requests, and the data frames it hears, with the last time and the frame count of each. Use it to find the MAC of a client before you target it.
 
 Push Ctrl-C to stop `watch`. Ten frames in 10 seconds cause an alert. To change this, use `--threshold` and `--window`.
 
@@ -60,11 +63,13 @@ The four tests below need no transmission. A fifth, launching a deauth session a
 
 A dashboard module does the same on the Pineapple, with a setup wizard:
 
-1. Push **Scan** and select a network, or skip it.
+1. Push **Scan** and select a network, or skip it. The module also lists the **clients** it hears; push **Target** next to one to pick it as the target MAC.
 2. Choose the target: a **target IP**, a **target MAC**, or a **target channel**.
 3. Push **Start watching** — or turn on **Attack mode** and push **Start attack**.
 
 The module has one 2.4 GHz radio, so it moves the radio to the channel of the target and restarts the monitor there. A target IP is looked up in the ARP and DHCP tables; a target MAC is found by listening on every channel; when the device is not on the Pineapple's own Wi‑Fi, the module restarts on the channel where it was heard. The page shows the phase, the channel, the counts, the deauth rate, the frames sent, and the number of restarts.
+
+The monitor view lists the **clients on the air** with a **Target** button: push it to restart the monitor on that client, and turn on the attack options to send frames at it.
 
 **Attack mode** transmits deauthentication frames at the target while the monitor keeps watching. You choose the burst (how many frames, 0 to keep sending), the rate (1–500 frames per second), and the reason code. The access point comes from the selected network, from the located target, or from the strongest beacon on the channel. A burst ends at its frame count and the monitor keeps watching.
 
@@ -75,3 +80,4 @@ The module watches one target at a time.
 - The radio receives only 2.4 GHz, on one channel at a time. A channel move drops the clients of the Pineapple's own Wi‑Fi for a few seconds.
 - Locating a target IP by listening takes up to 20 seconds, and a quiet device may not be found.
 - A monitor does not receive all frames. Zero alerts is not proof that the network is safe.
+- The client list shows the stations the monitor hears. A MAC address can be forged, so it is who is on the air, not a proof of who is associated. The list stays in RAM.

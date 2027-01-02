@@ -129,6 +129,30 @@ registerController("DeauthMonitorController", ['$api', '$scope', '$interval', fu
     };
     $scope.cancelSelect = function() { $scope.selected = null; };
 
+    // ---- the clients ----
+    // The wizard: pick a client from the list as the target MAC.
+    $scope.pickTarget = function(client) {
+        $scope.form.target_mode = "mac";
+        $scope.form.target_mac = client.mac;
+    };
+    // The monitor view: target a client directly. The monitor restarts on
+    // the network of the client and watches it, or attacks it when the
+    // attack options are on.
+    $scope.targetClient = function(client) {
+        var payload = {action: "setConfig",
+                       mode: $scope.state.mode === "attack" ? "attack" : "watch",
+                       threshold: $scope.form.threshold, nonce: Date.now(),
+                       target_mac: client.mac};
+        var bssid = client.bssid || ($scope.state.target && $scope.state.target.bssid);
+        if (bssid) payload.bssid = bssid;
+        if (payload.mode === "attack") {
+            payload.burst = $scope.form.burst;
+            payload.rate = $scope.form.rate;
+            payload.reason = $scope.form.reason;
+        }
+        act(payload, function() { act({action: "start"}); });
+    };
+
     // The wizard's last step. A target IP is resolved by the monitor: it
     // finds the channel that the IP uses and restarts the capture there.
     // A target channel moves the radio and watches everything on it, or one

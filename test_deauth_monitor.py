@@ -43,6 +43,27 @@ def beacon(bssid=AP, ssid=b"lab", capabilities=0):
     return radiotap() + header + b"\0" * 12 + tags
 
 
+def probe_req(client=CLIENT, ssid=b"lab", **tap):
+    header = bytes([0x40, 0, 0, 0]) + raw(dm.BROADCAST) + raw(client) + raw(dm.BROADCAST) + b"\0\0"
+    return radiotap(**tap) + header + bytes([0, len(ssid)]) + ssid
+
+
+def assoc_req(client=CLIENT, bssid=AP, ssid=b"lab", **tap):
+    header = bytes([0x00, 0, 0, 0]) + raw(bssid) + raw(client) + raw(bssid) + b"\0\0"
+    body = struct.pack("<HH", 0x0004, 1) + bytes([0, len(ssid)]) + ssid
+    return radiotap(**tap) + header + body
+
+
+def auth(client=CLIENT, bssid=AP, **tap):
+    header = bytes([0xB0, 0, 0, 0]) + raw(client) + raw(client) + raw(bssid) + b"\0\0"
+    return radiotap(**tap) + header + struct.pack("<HH", 0, 1)
+
+
+def data_frame(dst=AP, src=CLIENT, bssid=AP, subtype=0x08, **tap):
+    header = bytes([subtype, 0, 0, 0]) + raw(dst) + raw(src) + raw(bssid) + b"\0\0"
+    return radiotap(**tap) + header + b"\xaa\xaa\x03\x00\x00\x00\x08\x00" + b"payload" * 4
+
+
 def pcap(packets, order=">"):
     data = struct.pack(order + "IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 512, 127)
     for when, packet in packets:
@@ -140,6 +161,103 @@ class DetectorTests(unittest.TestCase):
         events = self.feed(detector, [(0, deauth()), (0, deauth(src=CLIENT, dst=AP))])
         self.assertEqual([e["client"] for e in events], [CLIENT, CLIENT])
 
+    def test_client_frames_are_not_events(self):
+        detector = dm.Detector([AP], threshold=1)
+        events = self.feed(detector, [(0, probe_req()), (0, assoc_req()),
+                                      (0, auth()), (0, data_frame())])
+        self.assertEqual(events, [])
+
+
+class ClientFrameTests(unittest.TestCase):
+    def test_probe_request(self):
+        frame = dm.parse_frame(probe_req(client=CLIENT, ssid=b"lab", signal=-50))
+        self.assertEqual((frame.kind, frame.src, frame.ssid, frame.signal),
+                         ("probe", CLIENT, "lab", -50))
+        self.assertEqual(frame.bssid, dm.BROADCAST)   # a probe names no access point
+
+    def test_assoc_request(self):
+        frame = dm.parse_frame(assoc_req(client=CLIENT, bssid=AP, ssid=b"lab"))
+        self.assertEqual((frame.kind, frame.src, frame.bssid, frame.ssid),
+                         ("assoc", CLIENT, AP, "lab"))
+
+    def test_auth_request(self):
+        frame = dm.parse_frame(auth())
+        self.assertEqual((frame.kind, frame.src, frame.bssid), ("auth", CLIENT, AP))
+
+    def test_data_frame(self):
+        frame = dm.parse_frame(data_frame(dst=AP, src=CLIENT, bssid=AP, signal=-40))
+        self.assertEqual((frame.kind, frame.dst, frame.src, frame.bssid, frame.signal),
+                         ("data", AP, CLIENT, AP, -40))
+
+    def test_qos_data_frame(self):
+        self.assertEqual(dm.parse_frame(data_frame(subtype=0x88)).kind, "data")
+
+    def test_control_frame_is_ignored(self):
+        packet = radiotap() + bytes([0xD4, 0, 0, 0]) + raw(CLIENT) * 3 + b"\0\0"
+        self.assertIsNone(dm.parse_frame(packet))
+
+    def test_truncated_client_frames_do_not_crash(self):
+        for packet in (probe_req(), assoc_req(), auth(), data_frame()):
+            for size in range(len(packet)):
+                dm.parse_frame(packet[:size])
+
+
+class ClientTrackerTests(unittest.TestCase):
+    def tracker(self, packets):
+        tracker = dm.ClientTracker()
+        for when, packet in packets:
+            tracker.process(when, dm.parse_frame(packet))
+        return tracker
+
+    def test_probe_names_a_client_with_its_ssid(self):
+        tracker = self.tracker([(0, probe_req(client=CLIENT, ssid=b"lab"))])
+        entry = tracker.clients[CLIENT]
+        self.assertEqual((entry["kind"], entry["ssid"], entry["frames"]),
+                         ("probe", "lab", 1))
+        self.assertNotIn("bssid", entry)
+
+    def test_data_frame_in_both_directions(self):
+        tracker = self.tracker([(0, beacon()), (1, data_frame(dst=AP, src=CLIENT)),
+                                (2, data_frame(dst=CLIENT, src=AP))])
+        entry = tracker.clients[CLIENT]
+        self.assertTrue(entry["associated"])
+        self.assertEqual((entry["frames"], entry["bssid"]), (2, AP))
+
+    def test_data_between_two_access_points_is_skipped(self):
+        tracker = self.tracker([(0, beacon()), (1, beacon(bssid=OTHER)),
+                                (2, data_frame(dst=AP, src=OTHER, bssid=OTHER))])
+        self.assertEqual(tracker.clients, {})
+
+    def test_broadcast_is_not_a_client(self):
+        tracker = self.tracker([(0, data_frame(dst=dm.BROADCAST, src=CLIENT))])
+        self.assertEqual(tracker.clients, {})
+
+    def test_multicast_groups_are_not_clients(self):
+        tracker = self.tracker([(0, beacon()),
+                                (1, data_frame(dst="01:00:5e:7f:ff:fa", src=AP)),
+                                (2, data_frame(dst=AP, src="01:00:5e:7f:ff:fb"))])
+        self.assertEqual(tracker.clients, {})
+
+
+class RunClientsTests(unittest.TestCase):
+    def test_clients_are_listed_newest_first(self):
+        packets = [(0, beacon()), (1, probe_req(client=CLIENT, ssid=b"lab")),
+                   (2, data_frame(dst=AP, src=CLIENT)),
+                   (3, probe_req(client=OTHER, ssid=b"guest"))]
+        output = io.StringIO()
+        with redirect_stdout(output):
+            dm.run_clients(iter(packets), channel=6)
+        text = output.getvalue()
+        self.assertIn("listening on channel 6", text)
+        self.assertIn(CLIENT, text)
+        self.assertIn(OTHER, text)
+        self.assertIn("2 clients, 1 access points", text)
+        self.assertLess(text.index(OTHER), text.index(CLIENT))
+
+    def test_parser_accepts_clients(self):
+        args = dm.build_parser().parse_args(["clients", "--seconds", "5"])
+        self.assertEqual((args.command, args.seconds), ("clients", 5.0))
+
 
 class ReplayTests(unittest.TestCase):
     def test_replay_writes_private_log(self):
@@ -166,6 +284,16 @@ class ChannelTests(unittest.TestCase):
 
     def test_remote_script_without_a_channel(self):
         self.assertNotIn("set channel", dm.remote_script("phy0"))
+
+    def test_each_command_has_its_own_filter(self):
+        self.assertEqual(dm.filter_for("scan"), dm.SCAN_FILTER)
+        self.assertEqual(dm.filter_for("clients"), dm.CLIENTS_FILTER)
+        self.assertEqual(dm.filter_for("watch"), dm.WATCH_FILTER)
+        self.assertIn("type data", dm.CLIENTS_FILTER)
+        self.assertNotIn("type data", dm.WATCH_FILTER)
+        self.assertIn("type data", dm.remote_script("phy0"))
+        self.assertIn("type mgt subtype beacon",
+                      dm.remote_script("phy0", None, dm.SCAN_FILTER))
 
     def test_parser_accepts_a_channel(self):
         args = dm.build_parser().parse_args(["watch", "--bssid", AP, "--channel", "6"])
