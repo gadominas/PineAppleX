@@ -70,6 +70,12 @@ class ModuleTests(unittest.TestCase):
         self.assertEqual(state["mode"], "scan")
         self.assertEqual(len(state["aps"]), 1)
 
+    def test_scan_with_a_channel_keeps_scan_mode(self):
+        m = monitor.Monitor()
+        m.configure({"mode": "scan", "channel": 6, "nonce": 1})
+        self.assertEqual(m.mode, "scan")
+        self.assertEqual(m.wanted_channel, 6)
+
     def test_configure_reports_a_change_and_clamps_the_threshold(self):
         m = monitor.Monitor()
         self.assertTrue(m.configure({"mode": "watch", "bssid": AP, "threshold": 5}))
@@ -172,10 +178,12 @@ class ClientTrackingTests(unittest.TestCase):
         self.assertEqual(self.monitor.clients, {})
 
     def test_the_client_limit_keeps_the_newest(self):
+        def mac(index):                              # two octets, so it holds 256 or more
+            return "02:00:00:00:%02x:%02x" % (index // 256, index % 256)
         for index in range(monitor.CLIENT_LIMIT + 10):
-            self.feed(index, probe_req(client="02:00:00:00:00:%02x" % index))
+            self.feed(index, probe_req(client=mac(index)))
         self.assertEqual(len(self.monitor.clients), monitor.CLIENT_LIMIT)
-        self.assertEqual(self.monitor.clients["02:00:00:00:00:%02x" % (monitor.CLIENT_LIMIT + 9)]["frames"], 1)
+        self.assertEqual(self.monitor.clients[mac(monitor.CLIENT_LIMIT + 9)]["frames"], 1)
 
     def test_state_lists_at_most_the_state_limit(self):
         for index in range(monitor.CLIENT_STATE_LIMIT + 10):
@@ -385,6 +393,25 @@ class SessionTests(unittest.TestCase):
         session = self.session()
         self.tick(session)
         self.assertIsNone(session.monitor.wanted_channel)
+
+    def test_scan_on_a_channel_moves_the_radio(self):
+        self.write_config(mode="scan", channel=6)
+        session = self.session(channel=11)
+        self.tick(session)
+        self.assertEqual(session.phase, "restarting")      # the plan is ready
+        self.tick(session)
+        self.assertEqual(session.phase, "scanning")        # still a scan, not a watch
+        self.assertEqual(session.monitor.mode, "scan")
+        self.assertEqual(self.radio.channels, [6])
+        self.assertEqual(self.radio.channel(), 6)
+
+    def test_scan_without_a_channel_stays_on_the_current_channel(self):
+        self.write_config(mode="scan")
+        session = self.session(channel=11)
+        self.tick(session)
+        self.tick(session)
+        self.assertEqual(session.phase, "scanning")
+        self.assertEqual(self.radio.channels, [])          # no channel change
 
     def test_target_ip_of_a_station_of_the_pineapple(self):
         monitor.resolve_target = lambda ip: CLIENT

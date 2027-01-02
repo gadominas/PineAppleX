@@ -45,8 +45,8 @@ WINDOW, COOLDOWN = 10.0, 30.0
 RATE_WINDOW = 10.0                     # the window of the frames-per-second rate
 LOG_LIMIT = 512 * 1024
 AP_LIMIT, AP_MAX_AGE = 200, 300
-CLIENT_LIMIT, CLIENT_MAX_AGE = 100, 300   # the clients the monitor keeps
-CLIENT_STATE_LIMIT = 50                    # the clients the state file lists
+CLIENT_LIMIT, CLIENT_MAX_AGE = 300, 300   # the clients the monitor keeps
+CLIENT_STATE_LIMIT = 200                   # the clients the state file lists
 CHANNELS = range(1, 14)                # 2.4 GHz only
 LISTEN_SECONDS = 1.5                   # listen time per channel while locating
 SURVEY_SECONDS = 3.0                   # listen time for beacons when picking an access point
@@ -265,12 +265,17 @@ class Monitor(object):
             channel = None
         target_ip = str(config.get("target_ip", "")).strip()
         target_mac = str(config.get("target_mac", "")).lower()
+        # An explicit scan stays a scan, even with a channel: the scan can move
+        # the radio to another channel. Otherwise a target (a BSSID, an IP, or a
+        # MAC) or a channel starts a watch, and nothing to act on falls back to a
+        # scan.
         active = bool(target or channel or target_ip or target_mac)
         mode = config.get("mode")
-        if not active:
-            mode = "scan"
-        elif mode != "attack":
-            mode = "watch"
+        if mode != "scan":
+            if not active:
+                mode = "scan"
+            elif mode != "attack":
+                mode = "watch"
         signature = (mode, target, channel, target_ip, target_mac,
                      config.get("burst"), config.get("rate"), config.get("nonce"))
         changed = signature != self.signature
@@ -278,7 +283,7 @@ class Monitor(object):
         self.mode = mode
         self.target = target if mode != "scan" else ""
         self.target_mac = target_mac if mode == "attack" else ""
-        self.wanted_channel = channel if mode != "scan" else None
+        self.wanted_channel = channel
         self.target_ip = target_ip if mode != "scan" else ""
         self.burst = max(0, min(1000000, int(config.get("burst", 0)))) if mode == "attack" else 0
         self.send_rate = max(1, min(500, int(config.get("rate", 20))))
@@ -650,7 +655,7 @@ class Session(object):
                        "mac": self.monitor.target_mac or None,
                        "bssid": self.monitor.target or None}
         if self.monitor.mode == "scan":
-            self.wanted = None
+            self.wanted = self.monitor.wanted_channel
             self.phase = "restarting"
             return
         wanted = self.monitor.wanted_channel

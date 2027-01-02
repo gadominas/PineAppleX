@@ -104,7 +104,16 @@ class DeauthMonitor extends Module
         }
         $nonce = isset($this->request->nonce) ? (int) $this->request->nonce : 0;
         $config = array('mode' => $mode, 'threshold' => $threshold, 'nonce' => $nonce);
-        if ($mode !== 'scan') {
+        if ($mode === 'scan') {
+            $channel = isset($this->request->channel) ? (int) $this->request->channel : 0;
+            if ($channel !== 0) {
+                if ($channel < 1 || $channel > 13) {
+                    $this->error = 'The channel must be 1 to 13';
+                    return;
+                }
+                $config['channel'] = $channel;
+            }
+        } else {
             $bssid = isset($this->request->bssid) ? strtolower((string) $this->request->bssid) : '';
             if ($bssid !== '' && !preg_match(self::MAC, $bssid)) {
                 $this->error = 'The BSSID is not valid';

@@ -9,9 +9,11 @@ registerController("DeauthMonitorController", ['$api', '$scope', '$interval', fu
     $scope.config = {mode: "scan"};
     $scope.channel = null;
     $scope.form = {threshold: 10, target_mode: "channel", target_ip: "", target_mac: "",
-                   channel: null, burst: 0, rate: 20, reason: 7};
+                   channel: null, scan_channel: "", burst: 0, rate: 20, reason: 7};
     $scope.attackMode = false;   // the wizard's last step sends frames, not only listens
     $scope.selected = null;     // the access point that the user chose in the wizard
+    $scope.grouping = "mac";    // group the clients list by mac (flat), ssid, or bssid
+    $scope.clientView = [];     // the clients grouped, in a stable order (no flicker)
 
     // Show the monitor view while the last state is a watch or an attack, even
     // after a stop, so the alerts and the log stay on the page.
@@ -87,6 +89,53 @@ registerController("DeauthMonitorController", ['$api', '$scope', '$interval', fu
         return "-";
     };
 
+    // ---- the clients list: a stable order so the rows do not flicker ----
+    // Each MAC keeps the order number that it got when the page first heard
+    // it. A new client is added to the bottom, and the rows above it do not
+    // move. The list can be grouped by the SSID that a client probes for, or
+    // by its network. Grouping and ordering run once for each refresh, not in
+    // the template, so Angular does not redraw the rows every digest.
+    var clientSeq = {};          // mac -> order number
+    var clientNext = 0;          // the next order number
+    function groupLabel(key) {
+        if (key !== "") return key;
+        return $scope.grouping === "ssid" ? "(not probing)" : "(no network)";
+    }
+    function rebuildClients() {
+        var clients = ($scope.state && $scope.state.clients) || [];
+        var present = {};
+        clients.forEach(function(c) {
+            present[c.mac] = true;
+            if (clientSeq[c.mac] === undefined) { clientSeq[c.mac] = clientNext; clientNext++; }
+        });
+        if (Object.keys(clientSeq).length > 500) {        // bound a long session
+            Object.keys(clientSeq).forEach(function(mac) {
+                if (!present[mac]) delete clientSeq[mac];
+            });
+        }
+        var ordered = clients.slice().sort(function(a, b) {
+            return clientSeq[a.mac] - clientSeq[b.mac];   // first heard, first shown
+        });
+        if ($scope.grouping === "mac") {
+            $scope.clientView = ordered.length
+                ? [{key: "all", header: false, clients: ordered}] : [];
+            return;
+        }
+        var field = $scope.grouping === "ssid" ? "ssid" : "bssid";
+        var groups = {}, order = [];
+        ordered.forEach(function(c) {
+            var key = c[field] || "";
+            if (!groups[key]) {
+                groups[key] = {key: "k:" + key, header: true,
+                               label: groupLabel(key), clients: []};
+                order.push(key);
+            }
+            groups[key].clients.push(c);
+        });
+        $scope.clientView = order.map(function(key) { return groups[key]; });
+    }
+    $scope.regroup = function() { rebuildClients(); };
+
     // ---- data ----
     $scope.refresh = function() {
         if (busy) return;
@@ -99,6 +148,7 @@ registerController("DeauthMonitorController", ['$api', '$scope', '$interval', fu
             $scope.config = r.config || {mode: "scan"};
             $scope.state = r.state;
             $scope.loaded = true;
+            rebuildClients();
         });
     };
 
@@ -114,7 +164,12 @@ registerController("DeauthMonitorController", ['$api', '$scope', '$interval', fu
     }
 
     function scanConfig() {
-        return {action: "setConfig", mode: "scan", nonce: Date.now(), threshold: $scope.form.threshold};
+        var config = {action: "setConfig", mode: "scan", nonce: Date.now(),
+                      threshold: $scope.form.threshold};
+        // An empty choice keeps the radio on the channel of the Pineapple's own
+        // Wi-Fi; a channel moves the radio and scans there instead.
+        if ($scope.form.scan_channel) config.channel = $scope.form.scan_channel;
+        return config;
     }
 
     // Write the scan config first, then make sure the daemon runs (start is a
@@ -123,6 +178,8 @@ registerController("DeauthMonitorController", ['$api', '$scope', '$interval', fu
         $scope.selected = null;
         act(scanConfig(), function() { act({action: "start"}); });
     };
+    // Change the scan channel while a scan runs: restart it on the new channel.
+    $scope.rescanChannel = function() { if ($scope.running) $scope.scan(); };
     $scope.select = function(ap) {
         $scope.selected = ap;
         if (!$scope.form.channel) $scope.form.channel = ap.channel;
