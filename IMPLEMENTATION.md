@@ -34,6 +34,7 @@ These caused real bugs. Keep them in mind.
 - **Process checks match your own shell.** `pgrep -f` and greps of `/proc/*/cmdline` match the SSH shell that runs them. Check the exact PID file, or `grep` the script name in `/proc/<pid>/cmdline` of the PID file's PID.
 - **Overlay is small** (~1.3 MB, a few hundred KB free). Keep module files small. State goes in `/tmp` (RAM), which clears on restart.
 - **Adding a monitor interface does not disrupt an active uplink** if you do not change the channel. This was tested: add the interface, capture on the current channel, remove it — the uplink stays connected.
+- **The tcpdump of firmware 2.7.0 is 4.9.3.** It knows the `wlan addr1` / `wlan addr2` primitives (endian independent), but `wlan[x:y]` with a 6-byte size does not compile: the BPF load size must be 1, 2, or 4. Match a MAC with the `wlan addr` primitives, not with byte offsets.
 
 ---
 
@@ -101,7 +102,7 @@ docs/                 — the product site and the guides
 ## 5. Deauth Monitor module — the wizard and the channel control (recent work)
 
 ### Goal
-Make the setup simple: scan for networks, choose a target (an IP or a channel), and watch. The monitor restarts on the channel of the target, and the page shows what is happening.
+Make the setup simple: scan for networks, choose a target (an IP, a MAC, or a channel), and watch. The monitor restarts on the channel of the target, and the page shows what is happening. The monitor also hears the clients of the target network, so the page can show which stations are on it and let the user pick one as the target.
 
 ### Design decision — one radio, the module moves it
 The NANO has one radio and one channel. The monitor interface follows the channel of the access point (`wlan0`). So the module moves the radio itself:
@@ -126,28 +127,31 @@ The module can transmit. The wizard's step 3 has an **Attack mode** switch: the 
 
 ### The client list — monitor the clients of a network
 
-The wizard can target a network, an IP, or a channel, but it cannot show *which stations* are on the target access point. The client list fills that gap: the monitor hears the probe requests, the association requests, and the data frames, and keeps the stations in a list. The page shows it in the wizard and in the monitor view, with a **Target** button that restarts the monitor on the chosen client.
+The wizard can target a network, an IP, a MAC, or a channel, but it cannot show *which stations* are on the target access point. The client list fills that gap: the monitor hears the probe requests, the association requests, and the data frames, and keeps the stations in a list. The page shows it in the wizard and in the monitor view, with a **Target** button that restarts the monitor on the chosen client.
 
 - **Filter** — `capture_filter(bssid)` builds the tcpdump filter. The management part adds `probe-req`, `assoc-req`, `reassoc-req`, and `authentication` to the old three. The data part is `type data`, or, when the BSSID is known, `type data and (wlan addr1 <bssid> or wlan addr2 <bssid>)`, so a busy channel does not flood the monitor. The `wlan addr` primitives are endian independent; `wlan[x:y]` with a 6-byte size does not compile (the BPF load size must be 1, 2, or 4).
 - **Parser** — `parse()` knows the probe, association, reassociation, authentication, and data frames. A probe request names no access point, so the BSSID check (not zero, not a group address) applies only to beacons, deauths, and disassoc frames. The probe and association frames carry the SSID the client is looking for.
-- **Tracking** — `Monitor.track_client()` keeps at most `CLIENT_LIMIT` (100) stations, drops them after `CLIENT_MAX_AGE` (300 s) of silence, and the state lists the 50 newest. A data frame or an association request marks the client *associated*; a probe request does not. The client frames cause no alerts and no log records; they only fill the list.
-- **Data frames without a BSSID** — in channel mode the beacon table tells the access points apart from the stations; a data frame between two access points is skipped.
+- **Tracking** — `Monitor.track_client()` keeps at most `CLIENT_LIMIT` (100) stations, drops them after `CLIENT_MAX_AGE` (300 s) of silence, and the state lists the 50 newest (`CLIENT_STATE_LIMIT`). A data frame or an association request marks the client *associated*; a probe request does not. The client frames cause no alerts and no log records; they only fill the list. `is_group()` skips the multicast and broadcast addresses: the first run on the device listed two `01:00:5e:…` group addresses as clients, and a station address never has the group bit.
+- **Data frames without a BSSID** — in channel mode and in scan mode the BSSID set is empty or `None`, so the beacon table tells the access points apart from the stations; a data frame between two access points is skipped.
 - **The page** — the wizard lists the clients heard during the scan with a **Target** button (it fills the target MAC). The monitor view lists the clients with a **Target** button that sets the config (target MAC, the BSSID of the client) and restarts.
 - **Mac tool** — `deauth_monitor.py clients` lists the stations the same way, from a live capture. `Detector.process` ignores the client frames, so `watch` still logs only deauth and disassoc. Each command has its own capture filter: `scan` only the beacons, `watch` only the deauth frames, and `clients` the full set, so the data frames stay out of the SSH pipe of the other two.
 
 ### Data flow
 ```
-phy0 -> dmon1 (monitor, follows wlan0) -> tcpdump (radiotap) -> monitor.py -> /tmp/deauthmon/state.json -> page
+phy0 -> dmon1 (monitor, follows wlan0) -> tcpdump (radiotap, capture_filter) -> monitor.py -> /tmp/deauthmon/state.json -> page
 config.json (PHP) -> monitor.py Session -> Radio.set_channel / Capture restart
 dmon1 (monitor) <- Injector (raw AF_PACKET socket) <- Session.send_attack
 ```
+The filter of the capture follows the target: `capture_filter(bssid)` narrows the data frames to the target network when the BSSID is known, and takes every data frame on the channel when it is not.
 
 ### `scripts/monitor.py` (Python 2.7)
 - `Monitor` — the analysis: parse, count, alert, rate, state, and the client list. `configure(config)` returns `True` when the mode, target, channel, or target IP changed; a new watch target clears the counts and the clients.
   - Config fields: `mode` ("scan", "watch", or "attack"), `bssid`, `channel` (1–13), `target_ip`, `target_mac`, `burst`, `rate`, `reason`, `threshold` (1..1000), `nonce`.
+  - `track_client(now, address, bssid, ssid, kind, signal, associated)` — the client list; `data_client(frame)` — the station of a data frame; `is_group(address)` — the multicast bit.
 - `Radio` — `channel()`, `set_channel()` (iw, then uci fallback, waits for the radio to settle), `station(mac)`, `bssid()` (the Pineapple's own AP address).
 - `Capture` — the monitor interface and tcpdump, with `start()` / `stop()` / `packets(timeout)` so a channel change can restart it. `Session.start_capture()` sets the filter of the current target before every start.
 - `Injector` — a raw `AF_PACKET` socket on the monitor interface; `send(frame)` puts one 802.11 frame on the air.
+- `capture_filter(bssid)` — the tcpdump filter; `parse(packet)` — the frame parser (deauth, disassoc, beacon, probe, assoc, reassoc, auth, data).
 - `Session` — the orchestrator. A config change sets a **phase**; the next tick runs it, so the restarting phase reaches the state file:
   - `plan()` — resolve the target, decide the wanted channel, set the phase.
   - `do_restart()` — stop the capture, move the radio, restart the capture, count a restart.
@@ -164,11 +168,14 @@ dmon1 (monitor) <- Injector (raw AF_PACKET socket) <- Session.send_attack
 
 ### `js/module.js` + `module.html` (AngularJS)
 - The page shows the **wizard** when the last state is not a watch or an attack, and the **monitor view** when it is (even after Stop, so the results and the log stay).
-- The wizard: (1) scan and select a network (optional), (2) target IP, target MAC, or target channel, (3) threshold, the **Attack mode** switch with burst/rate/reason, and start.
+- The wizard: (1) scan and select a network (optional), with the clients heard below the network list, (2) target IP, target MAC, or target channel, (3) threshold, the **Attack mode** switch with burst/rate/reason, and start.
 - The monitor view shows the indicators: the phase badge (scanning / locating with the channel progress / restarting / watching / attacking), the channel, the deauth and disassoc counts, the deauth rate, the restart count, the frames sent, the target, and the last deauth age.
+- The client tables: `pickTarget(client)` in the wizard fills the target MAC and switches to the MAC radio; `targetClient(client)` in the monitor view sets the config (target MAC, the BSSID of the client, the attack options when the mode is attack) and restarts. The chosen client is highlighted with the `warning` class.
 
 ### Mac tool
 - `deauth_monitor.py` gained `--channel N` for `scan` and `watch`: the remote script moves the radio before it adds the monitor interface, and the program reports the channel it listens on.
+- The `clients` command lists the stations on the air, newest first: MAC, access point, SSID, kind, frames, last seen, and signal. `ClientTracker` does the same tracking as the module; `parse_frame` knows the probe, association, reassociation, authentication, and data frames.
+- `filter_for(command)` gives each command its own capture filter (`SCAN_FILTER`, `WATCH_FILTER`, `CLIENTS_FILTER`), and `remote_script` takes it, so the data frames stay out of the SSH pipe of `scan` and `watch`.
 
 ### What is proven
 - The wizard and the channel control have offline tests (fake radio and capture): 84 tests pass.
@@ -259,6 +266,8 @@ The branch is the `category` field in each `module.info`.
 - PHP lint: `php-cgi -l <module.php>`.
 - Python import check: copy the script and `python -c "import <name>"` on the device (confirms 2.7 compatibility and imports such as `re`).
 - Capture check: add the monitor interface, run `tcpdump` in the background, `sleep`, `kill`, parse the pcap with the module's own parser.
+- Filter check: add the monitor interface, run `tcpdump -i dmon1 -c 20 -w /tmp/filt.pcap '<filter>'` for a few seconds, and check that it does not exit with "can't parse filter expression".
+- Daemon check without the dashboard: write `/tmp/deauthmon/config.json`, start the daemon with `start-stop-daemon`, `sleep`, `kill -TERM`, and read `state.json`. The daemon takes a config change on its next tick, so scan and watch can run in one session.
 - UI check: drive the real dashboard with Playwright (log in with `context.request.post('/api/', …)`; Chromium needs `--disable-features=LocalNetworkAccessChecks,PrivateNetworkAccessRespectPreflightResults,BlockInsecurePrivateNetworkRequests`).
 
 ---
@@ -269,6 +278,8 @@ The branch is the `category` field in each `module.info`.
 - Recent Sites misses encrypted DNS.
 - The second radio and the SD card reader fail on all firmware versions tried (hardware/power).
 - State is in RAM. A restart clears it. A firmware update removes the modules.
+- The client list shows the stations the monitor hears. A MAC address can be forged, so it is who is on the air, not a proof of who is associated. The list stays in RAM and clears with a new target.
+- The client list hears only 2.4 GHz, on one channel at a time. A client on another channel does not show until the radio moves.
 
 ---
 
