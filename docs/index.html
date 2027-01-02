@@ -117,7 +117,7 @@ footer{padding:40px 0;color:var(--muted);font-size:14px;text-align:center;border
       <p>Connect the Pineapple to a Wi‑Fi network and share the internet with its clients. If a connection fails, the earlier settings come back.</p>
       <span class="badge">Dashboard module</span></div>
     <div class="card"><div class="ic">🛡️</div><h3>Deauth Monitor</h3>
-      <p>A setup wizard: pick a network, then a target IP or a channel. The monitor restarts on the channel of the target and shows the counts live. It only listens.</p>
+      <p>A setup wizard: pick a network, then a target IP, MAC, or channel. The monitor restarts on the channel of the target and shows the counts live. Attack mode sends deauth frames at the target.</p>
       <span class="badge">Dashboard module + Mac command line</span></div>
   </div>
 </div></section>
@@ -174,7 +174,7 @@ cd PineAppleX</pre></div></div>
     <ul>
       <li>The HTTP Traffic and WiFi Sessions modules record where people go. Tell the users of the network.</li>
       <li>Do not publish a capture or a log. It contains the private data of real devices.</li>
-      <li>The Deauth Monitor only listens. It never transmits. Do not add code that forges frames.</li>
+      <li>The Deauth Monitor listens for deauth frames and will launch deauth sessions against targets you choose. Use it only on networks you own or have permission to test.</li>
       <li>Your local law on monitoring and data protection applies. You are responsible for your use.</li>
     </ul>
   </div>

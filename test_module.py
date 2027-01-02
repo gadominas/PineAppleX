@@ -3,10 +3,11 @@ import importlib.util
 import json
 import os
 import pathlib
+import struct
 import tempfile
 import unittest
 
-from test_deauth_monitor import AP, CLIENT, OTHER, beacon, deauth, pcap
+from test_deauth_monitor import AP, CLIENT, OTHER, beacon, deauth, pcap, raw, radiotap
 
 PATH = pathlib.Path(__file__).parent / "module/DeauthMonitor/scripts/monitor.py"
 spec = importlib.util.spec_from_file_location("monitor", PATH)
@@ -87,9 +88,69 @@ class ModuleTests(unittest.TestCase):
         self.assertFalse(state["scanning"])          # watch mode is not scanning
 
 
+class AttackConfigTests(unittest.TestCase):
+    def test_attack_mode_keeps_the_target_mac(self):
+        m = monitor.Monitor()
+        self.assertTrue(m.configure({"mode": "attack", "target_mac": CLIENT.upper(),
+                                     "burst": 50, "rate": 30, "reason": 3}))
+        self.assertEqual(m.mode, "attack")
+        self.assertEqual(m.target_mac, CLIENT)
+        self.assertEqual((m.burst, m.send_rate, m.reason), (50, 30, 3))
+        self.assertIsNone(m.bssids)                  # no BSSID: every AP on the channel
+
+    def test_attack_with_a_bssid_counts_only_that_network(self):
+        m = monitor.Monitor()
+        m.configure({"mode": "attack", "bssid": AP, "target_mac": CLIENT})
+        self.assertEqual(m.bssids, set([AP]))
+
+    def test_attack_with_no_target_falls_back_to_scan(self):
+        m = monitor.Monitor()
+        m.configure({"mode": "attack", "nonce": 1})
+        self.assertEqual(m.mode, "scan")
+
+    def test_attack_options_are_clamped(self):
+        m = monitor.Monitor()
+        m.configure({"mode": "attack", "target_mac": CLIENT,
+                     "burst": -5, "rate": 9000, "reason": 99999})
+        self.assertEqual((m.burst, m.send_rate, m.reason), (0, 500, 65535))
+
+    def test_state_reports_the_attack_options(self):
+        m = monitor.Monitor()
+        m.configure({"mode": "attack", "target_mac": CLIENT, "burst": 50,
+                     "rate": 30, "reason": 3})
+        state = json.loads(json.dumps(m.state(1)))
+        self.assertEqual(state["target_mac"], CLIENT)
+        self.assertEqual(state["burst"], 50)
+        self.assertEqual(state["send_rate"], 30)
+        self.assertEqual(state["reason"], 3)
+
+
+class FrameTests(unittest.TestCase):
+    def test_deauth_frame_layout(self):
+        frame = monitor.deauth_frame(CLIENT, AP, AP, reason=3, seq=257)
+        self.assertEqual(len(frame), 26)
+        self.assertEqual(frame[:2], b"\xc0\x00")             # management, deauth
+        self.assertEqual(frame[2:4], b"\xff\xff")            # duration
+        self.assertEqual(frame[4:10], raw(CLIENT))           # address 1: dst
+        self.assertEqual(frame[10:16], raw(AP))              # address 2: src
+        self.assertEqual(frame[16:22], raw(AP))              # address 3: bssid
+        self.assertEqual(struct.unpack_from("<H", frame, 22)[0], 257)
+        self.assertEqual(struct.unpack_from("<H", frame, 24)[0], 3)
+
+    def test_deauth_frame_round_trips_through_the_parser(self):
+        raw_frame = monitor.deauth_frame(CLIENT, AP, AP, reason=7, seq=1)
+        frame = monitor.parse(radiotap(signal=-40) + raw_frame)
+        self.assertEqual(frame["kind"], "deauth")
+        self.assertEqual(frame["dst"], CLIENT)     # address 1 is the destination
+        self.assertEqual(frame["src"], AP)         # address 2 is the sender
+        self.assertEqual(frame["bssid"], AP)
+        self.assertEqual(frame["reason"], 7)
+
+
 class FakeRadio(object):
     def __init__(self, channel=11):
         self.value, self.channels, self.stations, self.fail = channel, [], set(), False
+        self.ap_bssid = AP
 
     def channel(self):
         return self.value
@@ -102,6 +163,9 @@ class FakeRadio(object):
 
     def station(self, address):
         return address in self.stations
+
+    def bssid(self):
+        return self.ap_bssid
 
 
 class FakeCapture(object):
@@ -123,17 +187,36 @@ class FakeCapture(object):
         return self.by_channel.get(self.radio.channel(), [])
 
 
+class FakeInjector(object):
+    """Replaces the raw packet socket. The frames are recorded, not sent."""
+
+    frames = []
+
+    def __init__(self, interface):
+        self.interface, self.closed = interface, False
+
+    def send(self, frame):
+        FakeInjector.frames.append(frame)
+
+    def close(self):
+        self.closed = True
+
+
 class SessionTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.mkdtemp()
         self.config = os.path.join(self.folder, "config.json")
         self.old_config, self.old_listen = monitor.CONFIG, monitor.LISTEN_SECONDS
+        self.old_injector, self.old_survey = monitor.Injector, monitor.SURVEY_SECONDS
         monitor.CONFIG, monitor.LISTEN_SECONDS = self.config, 0.001
+        monitor.Injector, monitor.SURVEY_SECONDS = FakeInjector, 0.001
+        FakeInjector.frames = []
         self.resolve = monitor.resolve_target
         self.resolved = None
 
     def tearDown(self):
         monitor.CONFIG, monitor.LISTEN_SECONDS = self.old_config, self.old_listen
+        monitor.Injector, monitor.SURVEY_SECONDS = self.old_injector, self.old_survey
         monitor.resolve_target = self.resolve
 
     def session(self, channel=11):
@@ -266,6 +349,90 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(state["restarts"], 1)
         self.assertEqual(state["target"], {"ip": None, "mac": None, "bssid": None})
         self.assertIsNone(state["locate"])
+
+    # ---- the attack ----
+
+    def test_attack_sends_at_the_configured_rate(self):
+        self.write_config(mode="attack", channel=6, target_mac=CLIENT, rate=20)
+        session = self.session(channel=11)
+        self.capture.by_channel = {6: [beacon(bssid=AP)]}
+        self.tick(session, now=1.0)                       # the plan is ready
+        self.assertEqual(session.phase, "restarting")
+        self.tick(session, now=2.0)                       # move, restart, attack
+        self.assertEqual(session.phase, "attacking")
+        self.assertEqual(len(FakeInjector.frames), 20)    # 20 frames in one second
+        self.assertEqual(session.sent, 20)
+        frame = FakeInjector.frames[0]
+        self.assertEqual(frame[4:10], raw(CLIENT))        # the target is the dst
+        self.assertEqual(frame[10:16], raw(AP))           # the AP is the src
+        self.assertEqual(frame[16:22], raw(AP))           # and the bssid
+        state = json.loads(json.dumps(session.state(2.0)))
+        self.assertEqual(state["sent"], 20)
+        self.assertEqual(state["attack"]["dst"], CLIENT)
+        self.assertEqual(state["attack"]["bssid"], AP)
+
+    def test_a_burst_ends_and_the_monitor_keeps_watching(self):
+        self.write_config(mode="attack", channel=6, target_mac=CLIENT, burst=5, rate=2)
+        session = self.session(channel=11)
+        self.capture.by_channel = {6: [beacon(bssid=AP)]}
+        self.tick(session, now=1.0)
+        self.tick(session, now=2.0)
+        self.assertEqual(session.phase, "attacking")
+        self.assertEqual(session.sent, 2)
+        self.tick(session, now=3.0)
+        self.assertEqual(session.phase, "attacking")
+        self.assertEqual(session.sent, 4)
+        self.tick(session, now=4.0)                       # the burst is over
+        self.assertEqual(session.phase, "watching")
+        self.assertEqual(session.sent, 5)
+        self.assertTrue(session.injector is None)         # the injector is closed
+
+    def test_attack_locates_the_target_mac_and_attacks_its_bssid(self):
+        monitor.resolve_target = lambda ip: CLIENT
+        self.write_config(mode="attack", target_ip="172.16.42.77", burst=3, rate=2)
+        session = self.session(channel=11)
+        self.radio.stations = set()
+        self.capture.by_channel = {6: [deauth(src=CLIENT, bssid=AP)]}
+        self.tick(session, now=1.0)
+        self.assertEqual(session.phase, "locating")
+        for index in range(6):
+            self.tick(session, now=1.0 + index)
+        self.assertEqual(session.phase, "restarting")
+        self.assertEqual(session.wanted, 6)
+        self.tick(session, now=7.0)                # the restart: the attack begins
+        self.assertEqual(session.phase, "attacking")
+        self.assertEqual(session.attack["dst"], CLIENT)
+        self.assertEqual(session.attack["bssid"], AP)
+        self.assertEqual(session.sent, 2)
+        self.tick(session, now=8.0)                # the burst is over
+        self.assertEqual(session.phase, "watching")
+        self.assertEqual(session.sent, 3)
+
+    def test_attack_of_a_station_uses_the_pineapple_bssid(self):
+        monitor.resolve_target = lambda ip: CLIENT
+        self.write_config(mode="attack", target_ip="172.16.42.77", burst=2, rate=2)
+        session = self.session(channel=11)
+        self.radio.stations = set([CLIENT])
+        self.capture.by_channel = {11: [beacon(bssid=AP)]}
+        self.tick(session, now=1.0)
+        self.assertEqual(session.phase, "restarting")
+        self.assertEqual(session.attack_bssid, AP)        # the Pineapple's own AP
+        self.tick(session, now=2.0)
+        self.assertEqual(session.phase, "attacking")
+        self.assertEqual(session.attack["dst"], CLIENT)
+        self.assertEqual(session.attack["bssid"], AP)
+        self.assertEqual(session.sent, 2)
+        self.tick(session, now=3.0)
+        self.assertEqual(session.phase, "watching")
+
+    def test_attack_without_a_heard_access_point_fails(self):
+        self.write_config(mode="attack", channel=6, target_mac=CLIENT)
+        session = self.session(channel=11)
+        self.capture.by_channel = {6: []}                 # no beacons on the channel
+        self.tick(session, now=1.0)
+        self.tick(session, now=2.0)
+        self.assertEqual(session.phase, "failed")
+        self.assertIn("no access point was heard", session.error)
 
 
 class RadioTests(unittest.TestCase):

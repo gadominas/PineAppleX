@@ -94,10 +94,17 @@ class DeauthMonitor extends Module
             $this->error = 'The threshold must be 1 to 1000';
             return;
         }
-        $mode = (isset($this->request->mode) && $this->request->mode === 'watch') ? 'watch' : 'scan';
+        $mode = 'scan';
+        if (isset($this->request->mode)) {
+            if ($this->request->mode === 'attack') {
+                $mode = 'attack';
+            } elseif ($this->request->mode === 'watch') {
+                $mode = 'watch';
+            }
+        }
         $nonce = isset($this->request->nonce) ? (int) $this->request->nonce : 0;
         $config = array('mode' => $mode, 'threshold' => $threshold, 'nonce' => $nonce);
-        if ($mode === 'watch') {
+        if ($mode !== 'scan') {
             $bssid = isset($this->request->bssid) ? strtolower((string) $this->request->bssid) : '';
             if ($bssid !== '' && !preg_match(self::MAC, $bssid)) {
                 $this->error = 'The BSSID is not valid';
@@ -123,9 +130,38 @@ class DeauthMonitor extends Module
                 }
                 $config['target_ip'] = $ip;
             }
-            if (!isset($config['bssid']) && !isset($config['channel']) && !isset($config['target_ip'])) {
-                $this->error = 'Choose a network, a channel, or a target IP';
+            $mac = isset($this->request->target_mac) ? strtolower((string) $this->request->target_mac) : '';
+            if ($mac !== '') {
+                if (!preg_match(self::MAC, $mac)) {
+                    $this->error = 'The target MAC is not valid';
+                    return;
+                }
+                $config['target_mac'] = $mac;
+            }
+            if (!isset($config['bssid']) && !isset($config['channel'])
+                && !isset($config['target_ip']) && !isset($config['target_mac'])) {
+                $this->error = 'Choose a network, a channel, or a target';
                 return;
+            }
+            if ($mode === 'attack') {
+                $burst = isset($this->request->burst) ? (int) $this->request->burst : 0;
+                if ($burst < 0 || $burst > 1000000) {
+                    $this->error = 'The burst must be 0 to 1000000';
+                    return;
+                }
+                $rate = isset($this->request->rate) ? (int) $this->request->rate : 20;
+                if ($rate < 1 || $rate > 500) {
+                    $this->error = 'The rate must be 1 to 500 frames per second';
+                    return;
+                }
+                $reason = isset($this->request->reason) ? (int) $this->request->reason : 7;
+                if ($reason < 0 || $reason > 65535) {
+                    $this->error = 'The reason code is not valid';
+                    return;
+                }
+                $config['burst'] = $burst;
+                $config['rate'] = $rate;
+                $config['reason'] = $reason;
             }
         }
         @mkdir(self::FOLDER, 0700);

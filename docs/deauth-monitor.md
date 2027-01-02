@@ -11,7 +11,7 @@ WiFi Pineapple NANO                        Mac
 radio -> dmon0 (monitor) -> tcpdump -- SSH --> deauth_monitor.py -> alerts + JSONL log
 ```
 
-- The program only receives. It has no function that transmits 802.11 frames.
+- The program only receives. The dashboard module can also transmit: its attack mode sends deauthentication frames at the target.
 - The access points of the Pineapple and the PineAP service can transmit. For a fully passive device, set them to off.
 - The program adds a temporary interface, `dmon0`, and removes it when it stops.
 - It logs only the access points that you specify with `--bssid`.
@@ -34,12 +34,13 @@ The log is `deauth-log.jsonl`. It contains device addresses. Do not publish it.
 
 ## Safe lab tests
 
-Do not transmit forged deauthentication frames for these tests.
+The four tests below need no transmission. A fifth, launching a deauth session against your own access point, is the attack mode of the dashboard module.
 
 1. **Offline test.** Run `python3 -m unittest -v`. The frames exist only in memory.
 2. **Receive test.** Set your lab access point to 2.4 GHz and to the channel of the Pineapple. Run `scan`. The list must show your access point with a dBm value.
 3. **Log test.** Connect your own phone to the lab access point. Run `watch` with `--threshold 1`. Then set Wi‑Fi on the phone to off. Some devices send no frame, so do the test some times.
 4. **Baseline.** Run `watch` with the default values for one hour. If usual operation causes alerts, increase `--threshold`.
+5. **Attack test** (dashboard module only). Connect your own phone to the lab access point. Start an attack with a small burst (for example 50 frames at 20 per second) at the phone's MAC. The phone must leave the Wi‑Fi, and the module's own counts must show the frames it sent.
 
 ## Alerts
 
@@ -60,10 +61,12 @@ Do not transmit forged deauthentication frames for these tests.
 A dashboard module does the same on the Pineapple, with a setup wizard:
 
 1. Push **Scan** and select a network, or skip it.
-2. Choose the target: a **target IP** or a **target channel**.
-3. Push **Start watching**.
+2. Choose the target: a **target IP**, a **target MAC**, or a **target channel**.
+3. Push **Start watching** — or turn on **Attack mode** and push **Start attack**.
 
-The module has one 2.4 GHz radio, so it moves the radio to the channel of the target and restarts the monitor there. A target IP is looked up in the ARP and DHCP tables; when the device is not on the Pineapple's own Wi‑Fi, the module listens on every channel to find it. The page shows the phase, the channel, the counts, the deauth rate, and the number of restarts.
+The module has one 2.4 GHz radio, so it moves the radio to the channel of the target and restarts the monitor there. A target IP is looked up in the ARP and DHCP tables; a target MAC is found by listening on every channel; when the device is not on the Pineapple's own Wi‑Fi, the module restarts on the channel where it was heard. The page shows the phase, the channel, the counts, the deauth rate, the frames sent, and the number of restarts.
+
+**Attack mode** transmits deauthentication frames at the target while the monitor keeps watching. You choose the burst (how many frames, 0 to keep sending), the rate (1–500 frames per second), and the reason code. The access point comes from the selected network, from the located target, or from the strongest beacon on the channel. A burst ends at its frame count and the monitor keeps watching.
 
 The module watches one target at a time.
 

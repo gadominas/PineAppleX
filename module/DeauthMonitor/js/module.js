@@ -8,13 +8,15 @@ registerController("DeauthMonitorController", ['$api', '$scope', '$interval', fu
     $scope.state = null;
     $scope.config = {mode: "scan"};
     $scope.channel = null;
-    $scope.form = {threshold: 10, target_mode: "channel", target_ip: "", channel: null};
+    $scope.form = {threshold: 10, target_mode: "channel", target_ip: "", target_mac: "",
+                   channel: null, burst: 0, rate: 20, reason: 7};
+    $scope.attackMode = false;   // the wizard's last step sends frames, not only listens
     $scope.selected = null;     // the access point that the user chose in the wizard
 
-    // Show the monitor view while the last state is a watch, even after a stop,
-    // so the alerts and the log stay on the page.
+    // Show the monitor view while the last state is a watch or an attack, even
+    // after a stop, so the alerts and the log stay on the page.
     $scope.watching = function() {
-        return $scope.state && $scope.state.mode === "watch";
+        return $scope.state && ($scope.state.mode === "watch" || $scope.state.mode === "attack");
     };
 
     // ---- read-only helpers for the page ----
@@ -65,12 +67,14 @@ registerController("DeauthMonitorController", ['$api', '$scope', '$interval', fu
         if (s.phase === "failed") return "Failed";
         if (s.phase === "scanning") return "Scanning";
         if (s.phase === "watching") return "Watching";
+        if (s.phase === "attacking") return "Attacking";
         return s.phase;
     };
     $scope.phaseClass = function() {
         var s = $scope.state;
         if (!s) return "label-default";
         if (s.phase === "watching") return "label-success";
+        if (s.phase === "attacking") return "label-danger";
         if (s.phase === "failed") return "label-danger";
         if (s.phase === "restarting" || s.phase === "locating") return "label-warning";
         return "label-info";
@@ -78,6 +82,7 @@ registerController("DeauthMonitorController", ['$api', '$scope', '$interval', fu
     $scope.targetLabel = function() {
         var t = ($scope.state && $scope.state.target) || {};
         if (t.ip) return "IP " + t.ip + (t.mac ? " (" + t.mac + ")" : "");
+        if (t.mac) return "MAC " + t.mac;
         if (t.bssid) return t.bssid;
         return "-";
     };
@@ -127,15 +132,25 @@ registerController("DeauthMonitorController", ['$api', '$scope', '$interval', fu
     // The wizard's last step. A target IP is resolved by the monitor: it
     // finds the channel that the IP uses and restarts the capture there.
     // A target channel moves the radio and watches everything on it, or one
-    // network when the user also selected one.
+    // network when the user also selected one. A target MAC is attacked
+    // directly. With the attack switch on, the monitor also transmits
+    // deauthentication frames at the target.
     $scope.start = function() {
-        var payload = {action: "setConfig", mode: "watch",
+        var payload = {action: "setConfig",
+                       mode: $scope.attackMode ? "attack" : "watch",
                        threshold: $scope.form.threshold, nonce: Date.now()};
         if ($scope.form.target_mode === "ip") {
             payload.target_ip = $scope.form.target_ip;
+        } else if ($scope.form.target_mode === "mac") {
+            payload.target_mac = $scope.form.target_mac;
         } else {
             payload.channel = $scope.form.channel;
             if ($scope.selected) payload.bssid = $scope.selected.bssid;
+        }
+        if ($scope.attackMode) {
+            payload.burst = $scope.form.burst;
+            payload.rate = $scope.form.rate;
+            payload.reason = $scope.form.reason;
         }
         act(payload, function() { act({action: "start"}); });
     };

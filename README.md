@@ -18,7 +18,7 @@ The pictures show sample data.
 | **HTTP Traffic** | Shows the web requests of the clients, and marks the pages that a person probably opened. | In use on a NANO |
 | **Internet Uplink** | Connects the Pineapple to a Wi‑Fi network and shares the internet connection. | In use on a NANO |
 | **Deauth Monitor** (Mac program) | Logs deauthentication frames. It only receives. | Tested with recorded frames. Not tested with a real attack |
-| **Deauth Monitor** (module) | A dashboard wizard: scan, choose a target (IP or channel), restart the monitor on that channel, watch. | Runs on a NANO. Detection not proven with a real attack |
+| **Deauth Monitor** (module) | A dashboard wizard: scan, choose a target (IP, MAC, or channel), restart the monitor on that channel, watch — or send a burst of deauth frames at the target. | Runs on a NANO. Detection not proven with a real attack |
 
 ## Supported devices
 
@@ -153,17 +153,20 @@ Read the [guide of the deauthentication monitor](docs/deauth-monitor.md) for the
 A dashboard version with a setup wizard. Install it with `./install_module.sh DeauthMonitor`.
 
 1. Push **Scan**. The module lists the networks that it hears. Select one, or skip it.
-2. Choose the target: a **target IP** or a **target channel**.
-3. Push **Start watching**.
+2. Choose the target: a **target IP**, a **target MAC**, or a **target channel**.
+3. Push **Start watching** — or turn on **Attack mode** and push **Start attack**.
 
 The Pineapple has one 2.4 GHz radio, so the module moves the radio to the channel of the target and restarts the monitor there:
 
 - **Target IP** — the module looks the IP up in the ARP and DHCP tables. If the device is on the Pineapple's own Wi‑Fi, it listens on the current channel. If not, it listens on every channel to find the device, then restarts on that channel.
+- **Target MAC** — the module listens on every channel to find the device and its access point, then restarts on that channel.
 - **Target channel** — the radio moves to that channel. With a network selected from the scan, it watches only that network; without one, it counts every deauth frame on the channel.
 
-The page shows the indicators live: the phase (scanning, locating, restarting, watching), the channel, the deauth and disassoc counts, the deauth rate per second, the number of monitor restarts, and the time of the last deauth frame.
+**Attack mode** sends deauthentication frames at the target while the monitor keeps watching. You choose the **burst** (how many frames, 0 to keep sending), the **rate** (1–500 frames per second), and the **reason code**. The access point comes from the selected network, from the located target, or from the strongest beacon on the channel. A burst ends at its frame count and the monitor keeps watching.
 
-The module watches one target at a time. It only receives.
+The page shows the indicators live: the phase (scanning, locating, restarting, watching, attacking), the channel, the deauth and disassoc counts, the deauth rate per second, the number of monitor restarts, the frames sent, and the time of the last deauth frame.
+
+The module watches one target at a time.
 
 ---
 
@@ -176,6 +179,7 @@ The module watches one target at a time. It only receives.
 - **Recent Sites** does not include names that a device resolves with encrypted DNS.
 - **Start** and **Stop** in WiFi Sessions restart the DNS service. The clients have no DNS for some seconds.
 - The Deauth Monitor moves the radio to the channel of its target. The clients of the Pineapple's own Wi‑Fi reconnect for a few seconds.
+- The Deauth Monitor's attack mode transmits. Use it only on a network that you own or have permission to test.
 - The lists stay in RAM. A restart of the Pineapple clears them. A firmware update removes the modules.
 
 ## Development
@@ -223,6 +227,6 @@ PineAppleX is for **authorized, defensive** use on a network that you own or hav
 - Do not capture, monitor, or connect on a network without permission.
 - The HTTP Traffic and WiFi Sessions modules record the destinations that people visit. **Tell the users of the network.**
 - Do not publish a capture or a log. It contains the private data of real devices.
-- The Deauth Monitor never transmits. Do not add code that forges frames.
+- The Deauth Monitor listens for deauth frames and, in attack mode, transmits them at the target. Use it only on a network that you own or have permission to test.
 
 Your local law on monitoring and data protection applies. You are responsible for your use of these tools.

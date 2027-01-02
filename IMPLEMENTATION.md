@@ -110,49 +110,86 @@ The NANO has one radio and one channel. The monitor interface follows the channe
 - **Target channel** — `iw dev wlan0 set channel N` (fallback: `uci set wireless.radio0.channel` + `wifi reload`), then the capture restarts. With a BSSID from the scan it watches that network; without one it counts every deauth frame on the channel (`bssids = None`).
 - **Target IP** — resolve the IP to a MAC in `/proc/net/arp` and `/tmp/dhcp.leases`. If the MAC is a station of `wlan0`, the client is already on the current channel. If not, the module **locates** it: it hops channels 1–13, listens 1.5 s per channel for frames that name the MAC, and restarts on the channel where it was heard.
 - A channel move drops the clients of the Pineapple's own Wi‑Fi for a few seconds. The dashboard runs over USB, so the page stays.
-- The monitor still **only receives**. No active scan, no forged frames.
+- The monitor only receives for now. **An active part is planned**: deauth sessions launched against the target. The never-transmits rule is lifted. (Built — see the next section.)
+
+### The active part — deauth sessions (attack mode)
+
+The module can transmit. The wizard's step 3 has an **Attack mode** switch: the monitor restarts on the target's channel as usual, then opens a raw packet socket on the monitor interface and sends 802.11 deauthentication frames at the rate you choose, while the capture keeps watching.
+
+- **Frame** — `deauth_frame(dst, src, bssid, reason, seq)` builds the 26-byte management frame (FC `C0 00`, duration, dst, src, bssid, sequence, reason). The driver adds the radiotap header; this is how aireplay-ng and mdk3 inject.
+- **Injector** — a raw `AF_PACKET` socket bound to `dmon1`. The module owns the interface, so it does not fight the native Deauth module's `airmon-ng`.
+- **Attack BSSID resolution** — the config BSSID, then the BSSID the locate found, then the Pineapple's own AP BSSID (station case), then the strongest beacon on the channel (`find_access_point`, a 3 s survey).
+- **Burst** — `burst` frames (0 = keep sending); the burst ends at its count and the phase returns to `watching`. `rate` is 1–500 frames per second, `reason` 0–65535.
+- **Phases** — `attacking` is added. `sent` counts the frames; the state carries `attack` (dst, src, bssid, started), `target_mac`, `burst`, `send_rate`, `reason`.
+- **Config** — `mode: "attack"`, `target_mac`, `burst`, `rate`, `reason`. The PHP validates them; the rate is stored as `send_rate` because `rate()` is a method.
+- **Page** — the wizard has a MAC radio and the attack options; the monitor view has a FRAMES SENT tile, the attacking alert, and the attack info line.
 
 ### Data flow
 ```
 phy0 -> dmon1 (monitor, follows wlan0) -> tcpdump (radiotap) -> monitor.py -> /tmp/deauthmon/state.json -> page
 config.json (PHP) -> monitor.py Session -> Radio.set_channel / Capture restart
+dmon1 (monitor) <- Injector (raw AF_PACKET socket) <- Session.send_attack
 ```
 
 ### `scripts/monitor.py` (Python 2.7)
 - `Monitor` — the analysis: parse, count, alert, rate, state. `configure(config)` returns `True` when the mode, target, channel, or target IP changed; a new watch target clears the counts.
-  - Config fields: `mode` ("scan" or "watch"), `bssid`, `channel` (1–13), `target_ip`, `threshold` (1..1000), `nonce`.
-- `Radio` — `channel()`, `set_channel()` (iw, then uci fallback, waits for the radio to settle), `station(mac)`.
+  - Config fields: `mode` ("scan", "watch", or "attack"), `bssid`, `channel` (1–13), `target_ip`, `target_mac`, `burst`, `rate`, `reason`, `threshold` (1..1000), `nonce`.
+- `Radio` — `channel()`, `set_channel()` (iw, then uci fallback, waits for the radio to settle), `station(mac)`, `bssid()` (the Pineapple's own AP address).
 - `Capture` — the monitor interface and tcpdump, with `start()` / `stop()` / `packets(timeout)` so a channel change can restart it.
+- `Injector` — a raw `AF_PACKET` socket on the monitor interface; `send(frame)` puts one 802.11 frame on the air.
 - `Session` — the orchestrator. A config change sets a **phase**; the next tick runs it, so the restarting phase reaches the state file:
   - `plan()` — resolve the target, decide the wanted channel, set the phase.
   - `do_restart()` — stop the capture, move the radio, restart the capture, count a restart.
   - `do_locate_step()` — one channel of the survey per tick, with progress in the state.
-  - Phases: `idle`, `scanning`, `watching`, `locating`, `restarting`, `failed`.
-- State fields: `phase`, `channel`, `wanted_channel`, `restarts`, `target` (ip, mac, bssid), `locate` (channel, tried, total), `rate` (frames per second over 10 s), `last_deauth_age`, plus the old `mode`, `target`, `counts`, `aps`, `events`, `alerts`, `received`, `error`.
+  - `start_attack()` / `send_attack()` / `stop_attack()` / `find_access_point()` — the attack.
+  - Phases: `idle`, `scanning`, `watching`, `attacking`, `locating`, `restarting`, `failed`.
+- State fields: `phase`, `channel`, `wanted_channel`, `restarts`, `target` (ip, mac, bssid), `locate` (channel, tried, total), `rate` (frames per second over 10 s), `last_deauth_age`, `sent`, `attack` (dst, src, bssid, started), `target_mac`, `burst`, `send_rate`, `reason`, plus the old `mode`, `target`, `counts`, `aps`, `events`, `alerts`, `received`, `error`.
 
 ### `api/module.php` (PHP)
 - Actions: `getStatus`, `start`, `stop`, `setConfig`, `clear`, `getLog`.
-- `setConfig` validates: `threshold` 1..1000; for watch, an optional BSSID, a `channel` 1..13, and a `target_ip`; at least one of the three. Writes `config.json`.
+- `setConfig` validates: `threshold` 1..1000; for watch or attack, an optional BSSID, a `channel` 1..13, a `target_ip`, and a `target_mac`; at least one of them. For attack, `burst` 0..1000000, `rate` 1..500, `reason` 0..65535. Writes `config.json`.
 - `start` launches the daemon with `start-stop-daemon` and clears the old state.
 - `pid()` confirms the PID file's process is the monitor script.
 
 ### `js/module.js` + `module.html` (AngularJS)
-- The page shows the **wizard** when the last state is not a watch, and the **monitor view** when it is (even after Stop, so the results and the log stay).
-- The wizard: (1) scan and select a network (optional), (2) target IP or target channel, (3) threshold and start.
-- The monitor view shows the indicators: the phase badge (scanning / locating with the channel progress / restarting / watching), the channel, the deauth and disassoc counts, the deauth rate, the restart count, the target, and the last deauth age.
+- The page shows the **wizard** when the last state is not a watch or an attack, and the **monitor view** when it is (even after Stop, so the results and the log stay).
+- The wizard: (1) scan and select a network (optional), (2) target IP, target MAC, or target channel, (3) threshold, the **Attack mode** switch with burst/rate/reason, and start.
+- The monitor view shows the indicators: the phase badge (scanning / locating with the channel progress / restarting / watching / attacking), the channel, the deauth and disassoc counts, the deauth rate, the restart count, the frames sent, the target, and the last deauth age.
 
 ### Mac tool
 - `deauth_monitor.py` gained `--channel N` for `scan` and `watch`: the remote script moves the radio before it adds the monitor interface, and the program reports the channel it listens on.
 
 ### What is proven
 - The wizard and the channel control have offline tests (fake radio and capture): 84 tests pass.
+- The attack has offline tests too: the frame layout and its round trip through the parser, the attack config and its clamping, and the session orchestration (rate, burst, locate, station, no-AP failure) with a fake injector: 96 tests pass.
 - The earlier wizard (scan, select, watch) worked end to end on the device.
 - Capture runs next to an active uplink with no disruption.
 
 ### What is not proven
-- `iw dev wlan0 set channel` with a monitor interface present, on the real device. The uci fallback covers a driver that refuses.
-- Locating a target IP by listening, on the real device.
-- Alerting against a **real** deauth attack. The alert logic has offline tests, and the capture path works live, but no forged frames were transmitted (by rule).
+- Locating a target IP by listening, on the real device. The survey works per hop, but each hop needs the slow uci fallback (see below), so a full survey takes minutes.
+- Alerting against a **real** deauth attack. The alert logic has offline tests, and the capture path works live, but no forged frames were transmitted yet.
+- The attack on the real device: the injector socket, the burst, and the page's attacking indicators.
+
+### Device validation (2027-01-02, NANO, firmware 2.7.0)
+
+Proven on the device:
+- Python 2.7 compile and import; `php-cgi -l` on the API.
+- Scan mode: beacons captured, the access-point list fills (the Pineapple's own APs, the uplink AP).
+- **Channel move 11 → 6**: the `restarting` phase is visible on the page, the uci fallback moves the radio, the capture restarts, `restarts` counts up, and the state reports the new channel.
+- Target IP with no ARP entry: the monitor fails with the right message, and the page shows it.
+- The wizard and the indicator strip render on the dashboard.
+
+Device facts that the code must respect:
+- **`iw dev wlan0 set channel N` fails with EBUSY** when a second access-point vif exists (`wlan0-1`, the renamed first AP). The **uci fallback** (`uci set wireless.radio0.channel` + `wifi reload`) is the path that works. `iw dev dmon1 set channel N` on the monitor interface also fails with EBUSY.
+- **The uplink holds the radio.** While the Internet Uplink is connected, the radio sits on the uplink's channel and a move is pulled back. Suspend the uplink to test a channel move.
+- `wifi reload` can rename `wlan0` to `wlan0-1`. Both vifs report the radio channel, and `iwinfo wlan0` keeps working.
+- The locate survey needs the uci fallback per hop: about 18 s per hop (6 s settle + `wifi reload` + 6 s settle), so 13 hops take minutes.
+- The ARP entry of the uplink IP disappears when the uplink is suspended, so a target-IP lookup fails until it reconnects.
+- BusyBox `ps w` is unreliable here; check `/proc/<pid>` instead.
+
+Two bugs the validation found (both fixed):
+- `Radio.set_channel` called `run("uci", "set", …)` while `run()` takes one list argument → TypeError in the uci fallback.
+- `main()`'s finally called `session.state(uptime(), session.error)` while `state()` takes one argument → TypeError on every exit, so the last state was never written.
 
 ---
 
@@ -163,7 +200,7 @@ config.json (PHP) -> monitor.py Session -> Radio.set_channel / Capture restart
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest
 ```
 Files: `test_sessions.py`, `test_http.py`, `test_uplink.py`, `test_menu.py`, `test_module.py`, `test_deauth_monitor.py`.
-Current count: **84 tests, all pass**.
+Current count: **96 tests, all pass**.
 
 ### Deploy a module
 ```
@@ -200,7 +237,9 @@ The branch is the `category` field in each `module.info`.
 
 ## 8. Pending and not done
 
+- **Active deauth sessions**: built (attack mode, see section 5). Not yet proven on the real device — the injector, the burst, and the page's attacking indicators need a live test.
 - Deauth alerting is not proven with a real attack.
+- The locate survey is slow (uci fallback per hop). A faster channel move would help.
 - The product site needs GitHub **Settings → Pages → branch `main`, folder `/docs`** to go online.
 - The repository has no license file (the owner's choice).
 - General device hardening: turn off open networks that you do not use, set a long root password, and use a 2 A power supply.
@@ -210,6 +249,5 @@ The branch is the `category` field in each `module.info`.
 ## 9. Safety rules (keep in effect)
 
 - Use only on a network that you own or have written permission to test.
-- The monitor **only receives**. Do not add code that transmits or forges 802.11 frames.
 - Do not publish a capture or a log. It holds the private data of real devices.
 - Keep credentials, keys, real network names, and addresses out of the repository and out of handoff files.
